@@ -180,6 +180,66 @@ def pilot_phase_interp(symbols, pilot_idx, pilot_ref):
     return s / np.where(np.abs(gi) < 1e-9, 1e-9, gi), gi
 
 
+class PilotCarrierTracker:
+    r"""
+    Carrier tracker for a known pilot that recurs every `period` samples. It is a second-order loop that carries a phase and a frequency from one pilot to the next: each pilot is derotated by the current frequency, correlated with the reference to give the complex gain, and the phase error against the loop's prediction corrects both. Because the frequency is carried along, the phase advance between pilots is counted in whole turns too, so offsets far beyond the $\pm 0.5/\mathrm{period}$ ambiguity of the pilot spacing are followed, provided the starting frequency is within about $\pm 0.25/\mathrm{period}$ of the truth (beyond $\pm 0.5/\mathrm{period}$ it settles on an alias, with the right phase at the pilots and the wrong slope between them). A frequency ramp of $r$ cycles/sample per sample leaves a steady phase lag of $2\pi r\,\mathrm{period}^2/\mathrm{gain2}$ radians. The frequency estimate averages over about $1/\mathrm{gain2}$ pilots, so it is far less noisy than an estimate from one pilot. A pilot may be given shorter than the reference; only the leading part of the reference is then used, so a long pilot for acquisition can be followed by short ones. Cost: one correlation of the pilot length per pilot.
+
+    Parameters:
+        reference: The transmitted pilot (complex samples; zeros are allowed, e.g. two bursts with a gap).
+
+        period: The number of samples between the starts of consecutive pilots.
+
+        f0: The starting frequency in cycles/sample (e.g. from `cfo_search` on the first pilot). The default value is $0$.
+
+        gain: The share of each phase error applied to the phase. The default value is $0.6$.
+
+        gain2: The share of each phase error applied to the phase advance per period. The default value is $0.2$.
+
+    Attributes:
+        f: The tracked frequency in cycles/sample.
+
+        phi: The tracked phase in radians (unwrapped) at the first sample of the last pilot.
+
+    Examples:
+        >>> ref = komm.KeyedSequence(length=64, key=7).sequence
+        >>> frames = np.tile(np.concatenate([ref, np.zeros(136)]), 10)
+        >>> x = frames * np.exp(2j * np.pi * 0.0031 * np.arange(2000))
+        >>> trk = komm.PilotCarrierTracker(ref, period=200, f0=0.003)
+        >>> gains = [trk.update(x[k * 200 : k * 200 + 64]) for k in range(10)]
+        >>> bool(abs(trk.f - 0.0031) < 1e-5)
+        True
+    """
+
+    def __init__(self, reference, period, f0=0.0, gain=0.6, gain2=0.2):
+        self.reference = np.asarray(reference, np.complex128)
+        self.period, self.gain, self.gain2 = int(period), float(gain), float(gain2)
+        self.f, self.phi = float(f0), None
+
+    def update(self, x, skipped=0):
+        """Take the next pilot (x aligned with the reference, possibly shorter than it; `skipped` = number of pilots
+        missed since the last call) and return its complex gain: magnitude as measured, phase as tracked at the
+        pilot's first sample."""
+        x = np.asarray(x, np.complex128)[:len(self.reference)]
+        ref = self.reference[:len(x)]
+        centre = (len(x) - 1) / 2.0
+        w = 2 * np.pi * self.f
+        g = np.vdot(ref, x * np.exp(-1j * w * (np.arange(len(x)) - centre))) / max(float(np.vdot(ref, ref).real), 1e-30)
+        if self.phi is None:
+            self.phi = float(np.angle(g)) - w * centre
+        else:
+            steps = 1 + int(skipped)
+            pred = self.phi + w * self.period * steps
+            e = float(np.angle(g * np.exp(-1j * (pred + w * centre))))
+            self.phi = pred + self.gain * e
+            self.f += self.gain2 * e / (2 * np.pi * self.period * steps)
+        return complex(abs(g) * np.exp(1j * self.phi))
+
+    def phase(self, offsets):
+        """Carrier phase in radians at sample offsets counted from the start of the last pilot (any offsets, e.g. the
+        data that follows it), extrapolated from the tracked phase and frequency."""
+        return self.phi + 2 * np.pi * self.f * np.asarray(offsets, float)
+
+
 def clock_drift_fit(positions, times):
     """Least-squares line through preamble arrival positions (samples, may be fractional) measured at `times`
     (samples of your own clock). Returns (drift, offset): arrival = offset + drift * time; drift is the sample-clock

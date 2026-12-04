@@ -142,7 +142,7 @@ from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk
 from .pipe import SuccessiveRefinementQuantizer
-from .synchronization import KeyedSequence
+from .synchronization import KeyedSequence, PilotCarrierTracker
 
 # Util
 from ._util import global_rng
@@ -174,6 +174,7 @@ __all__ = [
     "KeyedSequence",
     "LDPCCode",
     "ListenBeforeTalk",
+    "PilotCarrierTracker",
     "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",

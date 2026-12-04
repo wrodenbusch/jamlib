@@ -168,3 +168,84 @@ def test_detect_cfo_finds_a_weak_frame_at_unknown_carrier_offset():
     quiet = 0.5 * (rng.standard_normal(1000) + 1j * rng.standard_normal(1000))
     assert sync.detect_cfo(quiet, pre, 0.006, 25, [0, 808], max_index=96)[2] < 2.5
     assert sync.detect_cfo(x[:900], pre, 0.006, 25, [0, 808]) == (None, 0.0, 0.0)
+def _pilot_frames(ref, period, num, f0, rate, amp=1.0, noise=0.0, seed=3):
+    """num frames of [pilot, QPSK data] under a carrier f0 + rate*n cycles/sample; returns (x, data, true f per frame)."""
+    rng = np.random.default_rng(seed)
+    nd = period - len(ref)
+    data = np.exp(1j * (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, (num, nd))))
+    tx = np.concatenate([np.concatenate([amp * ref, d]) for d in data])
+    n = np.arange(len(tx))
+    x = tx * np.exp(2j * np.pi * (f0 * n + 0.5 * rate * n * n) + 0.7j)
+    x = x + np.sqrt(noise / 2) * (rng.standard_normal(len(x)) + 1j * rng.standard_normal(len(x)))
+    return x, data, f0 + rate * (np.arange(num) * period + (len(ref) - 1) / 2)
+
+
+def test_pilot_carrier_tracker_follows_offset_beyond_spacing_ambiguity():
+    ref = komm.KeyedSequence(128, 11).sequence
+    period = 1000                                   # pilot spacing alone is ambiguous beyond +-0.0005
+    x, data, f_true = _pilot_frames(ref, period, 30, 0.003, 0.0)
+    trk = komm.PilotCarrierTracker(ref, period, f0=0.0032)        # start 0.4 of the ambiguity away
+    for k in range(30):
+        g = trk.update(x[k * period:k * period + 128])
+    assert abs(trk.f - 0.003) < 1e-6 and abs(abs(g) - 1) < 1e-3
+    y = x[29 * period + 128:30 * period] * np.exp(-1j * trk.phase(np.arange(128, period)))
+    assert np.max(np.abs(y - data[29])) < 0.02      # data after the pilot comes out upright
+    alias = komm.PilotCarrierTracker(ref, period, f0=0.0038)      # 0.8 of the ambiguity away: settles one alias off
+    for k in range(30):
+        alias.update(x[k * period:k * period + 128])
+    assert abs(alias.f - 0.004) < 1e-5
+
+
+def test_pilot_carrier_tracker_ramp_noise_and_gaps():
+    ref = komm.KeyedSequence(256, 12).sequence
+    period, num, rate = 1000, 120, 4e-9             # 4 kHz/s at 1 MHz sampling, 1 ms frames
+    x, data, f_true = _pilot_frames(ref, period, num, -0.003, rate, amp=0.5, noise=1.4)
+    f0, _ = komm.synchronization.cfo_search(x[:256], ref, 0.0045, 65)
+    trk = komm.PilotCarrierTracker(ref, period, f0=f0)
+    err_f, err_sym, single = [], [], []
+    for k in range(num):
+        if k in (50, 51):                           # two pilots lost
+            continue
+        g = trk.update(x[k * period:k * period + 256], skipped=2 if k == 52 else 0)
+        single.append(komm.synchronization.cfo_search(x[k * period:k * period + 256], ref, 0.0045, 65)[0] - f_true[k])
+        if k >= 20:
+            err_f.append(trk.f - f_true[k])
+            y = x[k * period + 256:(k + 1) * period] * np.exp(-1j * trk.phase(np.arange(256, period)))
+            err_sym.append(np.mean(np.sign(y.real) != np.sign(data[k].real)))
+    assert abs(abs(g) - 0.5) < 0.15
+    assert np.sqrt(np.mean(np.square(err_f))) < 0.25 * np.std(single)    # far steadier than one pilot on its own
+    assert np.sqrt(np.mean(np.square(err_f))) < 6e-5                      # and nowhere near an alias (1e-3 away)
+    assert np.mean(err_sym) < 0.30                  # raw bit errors of QPSK at this noise are about 0.20
+    lag = 2 * np.pi * rate * period ** 2 / trk.gain2
+    assert lag < 0.2                                # documented steady phase lag for this ramp
+
+
+def test_pilot_carrier_tracker_reference_with_gap():
+    burst = komm.KeyedSequence(48, 13).sequence
+    ref = np.concatenate([burst, np.zeros(80), burst])
+    period = 500
+    n = np.arange(20 * period)
+    x = np.tile(np.concatenate([ref, np.zeros(period - len(ref))]), 20) * 0.8 * np.exp(2j * np.pi * -0.0021 * n)
+    trk = komm.PilotCarrierTracker(ref, period, f0=-0.002)
+    for k in range(20):
+        g = trk.update(x[k * period:k * period + len(ref)])
+    assert abs(trk.f + 0.0021) < 1e-6 and abs(abs(g) - 0.8) < 1e-3
+
+
+def test_pilot_carrier_tracker_long_pilot_then_short_ones():
+    ref = komm.KeyedSequence(256, 14).sequence
+    period, num, f = 1000, 25, 0.0027
+    rng = np.random.default_rng(5)
+    lens = [256] * 3 + [64] * (num - 3)             # long pilots to acquire, short ones afterwards
+    data = [np.exp(1j * (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, period - m))) for m in lens]
+    tx = np.concatenate([np.concatenate([ref[:m], d]) for m, d in zip(lens, data)])
+    x = 0.9 * tx * np.exp(2j * np.pi * f * np.arange(len(tx)) - 1.1j)
+    trk = komm.PilotCarrierTracker(ref, period, f0=0.0029)
+    for k, m in enumerate(lens):
+        g = trk.update(x[k * period:k * period + m])
+        expected = 0.9 * np.exp(1j * (2 * np.pi * f * k * period - 1.1))
+        if k >= 12:
+            assert abs(g - expected) < 0.02        # gain is referred to the pilot's first sample at either length
+    assert abs(trk.f - f) < 1e-6
+    y = x[(num - 1) * period + 64:num * period] * np.exp(-1j * trk.phase(np.arange(64, period))) / 0.9
+    assert np.max(np.abs(y - data[-1])) < 0.02
