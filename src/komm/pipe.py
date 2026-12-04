@@ -82,3 +82,67 @@ def capacity(nbytes, num_bits):
     """How many values of `num_bits` num_bits fit in nbytes."""
     return (nbytes * 8) // num_bits
 
+
+
+class SuccessiveRefinementQuantizer:
+    r"""
+    Successive-refinement (embedded uniform) quantizer for a rate-limited link. A real value in $[-A, A]$ is described in *stages*: stage $0$ is a uniform mid-rise quantization with $b_0$ bits, and each later stage $i$ quantizes, with $b_i$ bits, the error left by the stages before it. Stages can be sent at different times (for instance, a coarse description at once and finer ones when the link is otherwise idle) and the decoder reconstructs from however many stages have arrived. With all stages received the result is identical to a single uniform quantizer with $b_0 + b_1 + \cdots$ bits.
+
+    Parameters:
+        stage_bits: The number of bits $b_i$ of each stage, a sequence of positive integers.
+
+        full_scale: The amplitude $A$ covered by the first stage. Values outside $[-A, A]$ are clipped.
+
+    Examples:
+        >>> sr = komm.SuccessiveRefinementQuantizer(stage_bits=[1, 2], full_scale=1.0)
+        >>> x = np.array([-0.9, -0.2, 0.3, 0.8])
+        >>> coarse, fine = sr.encode(x)
+        >>> coarse
+        array([0, 0, 1, 1], dtype=uint32)
+        >>> sr.decode([coarse])
+        array([-0.5, -0.5,  0.5,  0.5])
+        >>> sr.decode([coarse, fine])
+        array([-0.875, -0.125,  0.375,  0.875])
+    """
+
+    def __init__(self, stage_bits, full_scale=1.0):
+        self.stage_bits = [int(b) for b in stage_bits]
+        if not self.stage_bits or min(self.stage_bits) < 1:
+            raise ValueError("'stage_bits' must be a non-empty sequence of positive integers")
+        self.full_scale = float(full_scale)
+
+    def encode(self, input):
+        r"""
+        Quantizes the input in all stages.
+
+        Parameters:
+            input: The real values to describe.
+
+        Returns:
+            output: A list with one integer array per stage; stage $i$ has values in $[0 : 2^{b_i})$.
+        """
+        x = np.clip(np.asarray(input, np.float64), -self.full_scale, self.full_scale)
+        out, scale = [], self.full_scale
+        for b in self.stage_bits:
+            q = _quantize(x, b, scale)
+            out.append(q)
+            x = x - _dequantize(q, b, scale)
+            scale = scale / (1 << b)
+        return out
+
+    def decode(self, stages):
+        r"""
+        Reconstructs from the first stages.
+
+        Parameters:
+            stages: The integer arrays of stages $0, 1, \ldots$ received so far (a prefix of what `encode` returned).
+
+        Returns:
+            output: The reconstructed values.
+        """
+        y, scale = 0.0, self.full_scale
+        for b, q in zip(self.stage_bits, stages):
+            y = y + _dequantize(q, b, scale)
+            scale = scale / (1 << b)
+        return np.asarray(y, np.float64)
+

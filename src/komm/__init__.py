@@ -141,6 +141,7 @@ from . import coding, equalization, impairments, interference, measurement, pipe
 from .coding import IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk
+from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import KeyedSequence
 
 # Util
@@ -172,6 +173,7 @@ __all__ = [
     "KeyedSequence",
     "LDPCCode",
     "ListenBeforeTalk",
+    "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",
     "BinaryPolynomialFraction",
