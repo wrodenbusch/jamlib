@@ -163,3 +163,29 @@ def cancel(x, reference, num_taps=8, lead=0):
     px = float(np.sum(np.abs(x) ** 2))
     return y, h, (1.0 - float(np.sum(np.abs(y) ** 2)) / px) if px > 0 else 0.0
 
+
+
+def find_gap(power_blocks, gap_length):
+    """Learn where a transmitter leaves a regular silent gap. power_blocks: array (num_blocks, block_length) of
+    |sample|^2, one row per block in which the transmitter was on the air, all aligned the same way. Returns
+    (start, depth): the start (cyclic, within the block) of the gap_length-sample window with the least average
+    power, and depth = 1 - (power in that window) / (power elsewhere), 0 for no gap and near 1 for a silent one."""
+    p = np.atleast_2d(np.asarray(power_blocks, np.float64)).mean(0)
+    n = len(p)
+    c = np.concatenate([[0.0], np.cumsum(np.concatenate([p, p[:gap_length]]))])
+    win = c[gap_length:gap_length + n] - c[:n]
+    k = int(np.argmin(win))
+    rest = (p.sum() - win[k]) / max(n - gap_length, 1)
+    return k, float(1.0 - (win[k] / gap_length) / max(rest, 1e-12))
+
+
+def gap_depth(x, start, gap_length):
+    """Test one block for a known gap: 1 - (average power in the cyclic window start..start+gap_length) / (average
+    power in the rest of the block). A structured signal that keeps a guard gap there scores near the depth found
+    by find_gap; noise-like energy without that structure scores near 0."""
+    p = np.abs(np.asarray(x)) ** 2
+    n = len(p)
+    idx = (start + np.arange(gap_length)) % n
+    inside = float(p[idx].sum())
+    rest = (float(p.sum()) - inside) / max(n - gap_length, 1)
+    return float(1.0 - (inside / gap_length) / max(rest, 1e-12))

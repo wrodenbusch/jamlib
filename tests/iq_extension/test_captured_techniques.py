@@ -52,3 +52,17 @@ def test_cancel_echoes_and_cross_copy_prior():
     prior = equalization.cross_copy_prior(llr)
     assert np.allclose(prior, [[-0.5, 5.0], [0.0, -1.0], [1.5, 2.0]])
     assert np.allclose(equalization.soft_bpsk([0.0, 100.0, -100.0]), [0.0, 1.0, -1.0])
+
+
+def test_gap_detection():
+    rng = np.random.default_rng(4)
+    blocks = rng.standard_normal((6, 1000)) + 1j * rng.standard_normal((6, 1000))
+    noise = blocks[0].copy()
+    blocks[:, 300:340] *= 0.05
+    start, depth = interference.find_gap(np.abs(blocks) ** 2, 40)
+    assert abs(start - 300) <= 2 and depth > 0.9
+    assert interference.gap_depth(blocks[2], start, 40) > 0.9
+    assert abs(interference.gap_depth(noise, start, 40)) < 0.5
+    wrapped = np.roll(blocks, -310, axis=1)  # gap straddles the block edge
+    start2, depth2 = interference.find_gap(np.abs(wrapped) ** 2, 40)
+    assert abs(start2 - 990) <= 2 and depth2 > 0.9
