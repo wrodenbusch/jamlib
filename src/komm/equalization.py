@@ -18,6 +18,27 @@ def estimate_taps(received, reference, num_taps, ridge=1e-3):
     return h, float(np.mean(np.abs(e) ** 2))
 
 
+def estimate_taps_masked(received, reference, num_taps, valid, ridge=1e-3):
+    """Least-squares estimate of num_taps channel taps from a known sequence when some received samples are unusable.
+    As estimate_taps (same alignment, same samples considered), but only the received samples whose entry in `valid`
+    is True enter the fit (e.g. the complement of a blanker's mask), so removed samples neither shrink the taps
+    nor count as noise. Returns (h, noise_power) with noise_power the residual power per used sample. The fewer
+    samples are left, the noisier the taps (error power about noise_power * num_taps / samples_used); with no
+    usable sample it returns zero taps and noise_power = inf. Cost: as estimate_taps."""
+    reference = np.asarray(reference, np.complex128)
+    received = np.asarray(received, np.complex128)
+    n = np.arange(num_taps - 1, len(reference))
+    n = n[np.asarray(valid, bool)[n]]
+    if len(n) == 0:
+        return np.zeros(num_taps, np.complex128), float("inf")
+    A = reference[n[:, None] - np.arange(num_taps)[None, :]]
+    G = A.conj().T @ A
+    G += ridge * float(np.trace(G).real) / num_taps * np.eye(num_taps)
+    h = np.linalg.solve(G, A.conj().T @ received[n])
+    e = received[n] - A @ h
+    return h, float(np.mean(np.abs(e) ** 2))
+
+
 def estimate_taps_cyclic(received, reference, num_taps):
     """Channel taps from a sequence that was sent twice in a row (or with a cyclic prefix): received is one period taken
     after at least num_taps-1 samples of the previous copy. Frequency-domain division, exact for a flat-spectrum reference

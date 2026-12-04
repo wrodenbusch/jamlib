@@ -249,3 +249,30 @@ def test_pilot_carrier_tracker_long_pilot_then_short_ones():
     assert abs(trk.f - f) < 1e-6
     y = x[(num - 1) * period + 64:num * period] * np.exp(-1j * trk.phase(np.arange(64, period))) / 0.9
     assert np.max(np.abs(y - data[-1])) < 0.02
+def test_estimate_taps_masked_ignores_removed_samples():
+    rng = np.random.default_rng(7)
+    h = np.array([1.0, 0.3j, -0.2, 0.1])
+    err_zeroed, err_masked, noise = [], [], []
+    for trial in range(200):
+        ref = komm.KeyedSequence(128, trial).sequence.astype(np.complex128)
+        z = np.convolve(ref, h)[:128] + 0.5 * (rng.standard_normal(128) + 1j * rng.standard_normal(128))
+        removed = np.zeros(128, bool)
+        start = int(rng.integers(0, 100))
+        removed[start:start + 28] = True          # a burst that a blanker took out
+        z = np.where(removed, 0, z)
+        h0, _ = equalization.estimate_taps(z, ref, 4)
+        h1, nv = equalization.estimate_taps_masked(z, ref, 4, ~removed)
+        err_zeroed.append(np.sum(np.abs(h0 - h) ** 2))
+        err_masked.append(np.sum(np.abs(h1 - h) ** 2))
+        noise.append(nv)
+    assert np.mean(err_masked) < 0.5 * np.mean(err_zeroed)
+    assert abs(np.mean(noise) - 0.5) < 0.05       # the removed samples are not counted as noise
+    # with nothing removed it is estimate_taps
+    ref = komm.KeyedSequence(128, 3).sequence.astype(np.complex128)
+    z = np.convolve(ref, h)[:128]
+    a, na = equalization.estimate_taps(z, ref, 4)
+    b, nb = equalization.estimate_taps_masked(z, ref, 4, np.ones(128, bool))
+    assert np.allclose(a, b) and np.isclose(na, nb)
+    # nothing usable: no estimate, and it says so
+    c, nc = equalization.estimate_taps_masked(z, ref, 4, np.zeros(128, bool))
+    assert not c.any() and nc == float("inf")
