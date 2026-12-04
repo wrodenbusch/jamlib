@@ -3,6 +3,7 @@ import numpy as np
 
 import komm
 from komm import coding, equalization, interference, pipe
+from komm import synchronization as sync
 
 
 def test_successive_refinement_matches_single_quantizer():
@@ -82,3 +83,59 @@ def test_chunks_round_trip_and_rejection():
     assert not asm.complete and list(asm.missing()) == [3]
     assert asm.add(rows[3]) == 3 and asm.complete
     assert np.array_equal(asm.message(), bits)
+
+
+def _full_band_frame(rng, offset, noise=0.0):
+    """Two copies of a keyed sequence around QPSK data, one sample per symbol, arriving `offset` samples late."""
+    pre = komm.KeyedSequence(96, 77).sequence
+    data = np.exp(1j * (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, 600)))
+    x = np.zeros(1000, np.complex128)
+    x[20:20 + 792] = np.concatenate([pre, data, pre])
+    y = sync.fractional_delay(x, offset)
+    y = y + noise * (rng.standard_normal(1000) + 1j * rng.standard_normal(1000))
+    return pre, data, x, y
+
+
+def test_fractional_delay_is_exact_for_a_full_band_signal():
+    rng = np.random.default_rng(5)
+    _, _, x, _ = _full_band_frame(rng, 0.0)
+    assert np.allclose(sync.fractional_delay(x, 3), np.roll(x, 3))
+    assert np.allclose(sync.fractional_delay(x, -2.0), np.roll(x, -2))
+    assert np.allclose(sync.fractional_delay(sync.fractional_delay(x, 0.5), 0.5), np.roll(x, 1))
+    assert np.allclose(sync.fractional_delay(sync.fractional_delay(x, 0.37), -0.37), x)
+    # a tone inside the band is delayed by exactly the phase its frequency calls for
+    t = np.arange(256)
+    tone = np.exp(2j * np.pi * 37 / 256 * t)
+    assert np.allclose(sync.fractional_delay(tone, 0.3), np.exp(2j * np.pi * 37 / 256 * (t - 0.3)))
+    # undoing a half-sample delay: exact here, visibly lossy by cubic interpolation of the same samples
+    late = sync.fractional_delay(x, 0.5)
+    exact = sync.fractional_delay(late, -0.5)[20:812]
+    cubic = sync.resample(late, 1.0, 0.5, 1000)[20:812]
+    err_exact = np.mean(np.abs(exact - x[20:812]) ** 2)
+    err_cubic = np.mean(np.abs(cubic - x[20:812]) ** 2)
+    assert err_exact < 1e-20 and err_cubic > 0.02
+
+
+def test_timing_search_finds_sub_sample_offset():
+    rng = np.random.default_rng(6)
+    positions = [20, 20 + 96 + 600]
+    for true in (-0.6, 0.0, 0.35, 0.5):
+        pre, data, x, y = _full_band_frame(rng, true, noise=0.5)   # 3 dB per sample
+        y = y * np.exp(1j * 1.1)                                     # unknown carrier phase
+        offset, score = sync.timing_search(y, pre, positions)
+        assert abs(offset - true) <= 0.1 and score > 0
+        # one position alone also works, and the score matches a direct correlation at the best offset
+        o1, s1 = sync.timing_search(y, pre, 20)
+        assert abs(o1 - true) <= 0.15
+        direct = abs(np.vdot(pre, sync.fractional_delay(y, -o1)[20:116]))
+        assert abs(s1 - direct) < 1e-6 * direct
+    # noiseless half-sample offset: integer timing leaves heavy self-interference, the corrected frame none
+    pre, data, x, y = _full_band_frame(rng, 0.5)
+    offset, _ = sync.timing_search(y, pre, positions)
+    assert abs(offset - 0.5) < 1e-9
+    fixed = sync.fractional_delay(y, -offset)[116:716]
+    assert np.mean(np.abs(fixed - data) ** 2) < 1e-20
+    assert np.mean(np.abs(y[116:716] - data) ** 2) > 0.2
+    # a coarser grid over a wider span
+    offset, _ = sync.timing_search(sync.fractional_delay(x, 1.75), pre, positions, span=2.0, step=0.25)
+    assert abs(offset - 1.75) < 1e-9

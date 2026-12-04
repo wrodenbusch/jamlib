@@ -180,3 +180,37 @@ def resample(x, ratio=1.0, offset=0.0, num_output_samples=None):
     i = np.clip(i, 0, len(x) - 1) + 1
     a, b, c, d = xp[i - 1], xp[i], xp[i + 1], xp[np.minimum(i + 2, len(xp) - 1)]
     return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)))
+
+
+def fractional_delay(x, delay):
+    """Delay x by `delay` samples, any real number (negative advances): y[n] = x(n - delay), read from the
+    band-limited signal through the samples, by a linear phase across the FFT of x. Exact at every frequency, so a
+    signal that fills the band (one sample per symbol) loses nothing, where cubic interpolation dulls the band edge.
+    The shift is circular: what leaves one end re-enters at the other, so x should begin and end in silence or noise.
+    Cost: one FFT and one inverse FFT of len(x)."""
+    x = np.asarray(x, np.complex128)
+    return np.fft.ifft(np.fft.fft(x) * np.exp(-2j * np.pi * np.fft.fftfreq(len(x)) * float(delay)))
+
+
+def timing_search(x, reference, positions, span=1.0, step=0.05):
+    """Sub-sample timing from known pieces. `reference` is believed to start near each integer index in `positions`
+    of x (one index, or several for a sequence sent more than once); every offset d in -span..span, `step` apart, is
+    scored by the summed magnitude of the correlation of reference with x read at positions + d, x being taken as
+    band-limited between its samples (the same exact shift as fractional_delay, circular likewise). Returns
+    (offset, score) of the best d; fractional_delay(x, -offset) then puts the pieces on the integer `positions`.
+    Magnitudes are added, so a phase change between the pieces does not matter, but a carrier offset large enough to
+    turn the phase within one piece (about 0.2/len(reference) cycles/sample) weakens the score. Resolution is `step`.
+    Cost: one FFT of len(x) plus a product of len(x) * len(positions) * (2*span/step + 1) terms, about 0.1 M
+    multiply-adds for 1000 samples, two positions and the defaults."""
+    x = np.asarray(x, np.complex128)
+    n = len(x)
+    reference = np.asarray(reference, np.complex128)
+    pos = np.atleast_1d(np.asarray(positions, np.float64))
+    d = np.arange(-float(span), float(span) + 0.5 * step, step)
+    fr = np.fft.fftfreq(n)
+    w = np.fft.fft(x) * np.conj(np.fft.fft(reference, n)) / n
+    t = (pos[None, :] + d[:, None]).ravel()
+    c = (np.exp(2j * np.pi * t[:, None] * fr[None, :]) @ w).reshape(len(d), len(pos))
+    score = np.abs(c).sum(1)
+    k = int(np.argmax(score))
+    return float(d[k]), float(score[k])

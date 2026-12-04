@@ -15,6 +15,7 @@ jamming or deception are never merged.
 | Claude-side entrant only | 5 | `cross_copy_prior`, `soft_bpsk`, `cancel_echoes`, `find_gap`, `gap_depth` (2 techniques) |
 | GPT-side entrant only | 2 | `noise_shaping_filter`, `shaped_quantize` (1 technique), and the credit for fresh-parity tails |
 | Both entrants | 3 | `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler` (2 techniques) |
+| Blind-labelled entrant (series runs; letter per round) | 2 | `fractional_delay`, `timing_search` (1 technique) |
 
 The reviewer that made these decisions is a Claude model, the same family as one entrant. Decisions are therefore
 backed by tests in `tests/iq_extension/` and by the measurements cited below.
@@ -35,6 +36,7 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | Whitening against coloured interference | GPT-side, stage 4 | No isolated measurement | held | |
 | Learning and cancelling the opponent's fixed preamble | Claude-side, stage 4 round 9 | 61% cancellation measured offline; never deployed | held | `komm.interference.cancel` already provides the mechanism |
 | Transmitting after delivery to block the opponent; pause-predicting blocker | Both, stage 4 rounds 14-20 | Delayed second deliveries by about 25 ms; no change in shut-outs | rejected | Policy: no jamming or deception blocks |
+| Sub-sample timing for a signal that fills the band: exact frequency-domain shift, searched against the known preambles | Entrant B, series shake_board_bringup round 1 | Referee-side, entry alone on the real board settings, 6 layouts: 5 of 6 delivered (median block 46) with it, 4 of 6 (median block 50) with the search removed. Small sample. Unit test: undoing a half-sample delay of a one-sample-per-symbol frame is exact, where `resample` leaves 2% or more error and integer timing over 20% | merged, restated | `komm.synchronization.fractional_delay`, `komm.synchronization.timing_search`. The entry ran one inverse FFT per trial offset; the block computes the same correlations with one matrix product |
 
 ## Fixes to komm itself
 
@@ -142,3 +144,5 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | `komm.measurement.evm_snr` | SNR (linear) of received symbols against the symbols actually sent, after the best single complex gain: return | toolkit | unit test | merged |
 | `komm.measurement.spectrogram` | Power over time and frequency: rows are consecutive windows (hop samples apart, default fft_size), columns are | toolkit | unit test | merged |
 | `komm.measurement.read_recording` | Interpret the raw contents of a .sigmf-data recording (complex64, little-endian) as an array | toolkit | unit test | merged |
+| `komm.synchronization.fractional_delay` | Delay x by any real number of samples exactly, by a linear phase across its FFT (circular) | Entrant B, series shake_board_bringup round 1 | unit test; referee ablation 5/6 vs 4/6 solo deliveries | merged |
+| `komm.synchronization.timing_search` | Sub-sample offset of known pieces at given positions: best of a grid of exact shifts by summed correlation magnitude | Entrant B, series shake_board_bringup round 1 | unit test; referee ablation 5/6 vs 4/6 solo deliveries | merged |
