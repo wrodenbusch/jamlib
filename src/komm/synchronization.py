@@ -1,0 +1,182 @@
+"""Preambles, detection, carrier and clock recovery."""
+import numpy as np
+
+
+class KeyedSequence:
+    r"""
+    Keyed pseudo-random QPSK sequence. It is a [complex sequence](/ref/ComplexSequence) of unit-magnitude symbols derived from an integer key and a tag. Two nodes that hold the same key obtain the same sequence, and nobody without the key can predict it; different tags give unrelated sequences from one key. Like the other sequence classes it exposes `sequence` and `length`.
+
+    Parameters:
+        length: The number of symbols.
+
+        key: The integer the sequence is derived from.
+
+        tag: An integer distinguishing several sequences made from the same key. The default value is $0$.
+
+    Examples:
+        >>> a = komm.KeyedSequence(length=64, key=1234, tag=0)
+        >>> b = komm.KeyedSequence(length=64, key=1234, tag=0)
+        >>> bool(np.array_equal(a.sequence, b.sequence))
+        True
+        >>> bool(np.allclose(np.abs(a.sequence), 1.0))
+        True
+    """
+
+    def __init__(self, length, key, tag=0):
+        self.length, self.key, self.tag = int(length), int(key), int(tag)
+        r = np.random.default_rng([self.key % (2 ** 63), self.tag, 9])
+        self.sequence = np.exp(1j * (np.pi / 4 + np.pi / 2 * r.integers(0, 4, self.length)))
+
+
+def correlate(x, reference):
+    """Sliding correlation c[k] = sum_n x[k+n] conj(reference[n]) for k = 0..len(x)-len(reference), by FFT.
+    Cost: about 1.8 Mi for 2000 samples."""
+    x = np.asarray(x, np.complex128)
+    reference = np.asarray(reference, np.complex128)
+    n = len(x) + len(reference) - 1
+    fft_size = 1 << int(np.ceil(np.log2(n)))
+    c = np.fft.ifft(np.fft.fft(x, fft_size) * np.conj(np.fft.fft(reference, fft_size)))
+    return c[:len(x) - len(reference) + 1]
+
+
+def detect(x, reference, threshold=0.0, first=False, first_frac=0.5):
+    """Find a known sequence in x. Returns (index, metric): index of the start of the best match and its normalised
+    correlation in 0..1 (1 = x is a scaled copy of reference there); index is None if metric < threshold. With
+    first=True, returns the EARLIEST position whose correlation reaches first_frac of the strongest one (the first
+    arriving path when later echoes are stronger). A carrier offset of more than about 0.2/len(reference) cycles/sample
+    weakens the metric. Cost: as correlate."""
+    x = np.asarray(x, np.complex128)
+    reference = np.asarray(reference, np.complex128)
+    if len(x) < len(reference):
+        return None, 0.0
+    c = np.abs(correlate(x, reference))
+    p = np.concatenate([[0.0], np.cumsum(np.abs(x) ** 2)])
+    e = p[len(reference):] - p[:len(p) - len(reference)]
+    m = c / np.sqrt(np.maximum(e, 1e-12) * float(np.sum(np.abs(reference) ** 2)))
+    k = int(np.argmax(m))
+    if first:
+        k = int(np.argmax(m >= first_frac * m[k]))
+    return (k if m[k] >= threshold else None), float(m[k])
+
+
+def detect_segmented(x, reference, num_segments=4):
+    """Like detect but tolerant of carrier offset: reference is cut into num_segments pieces, each correlated separately, and the
+    magnitudes added. Tolerates about num_segments times more offset than detect, at lower sensitivity. Returns
+    (index, metric) with metric the summed correlation magnitude divided by its median over all positions."""
+    L = len(reference) // num_segments
+    K = len(x) - num_segments * L + 1
+    tot = np.zeros(K)
+    for s in range(num_segments):
+        tot += np.abs(correlate(x, reference[s * L:(s + 1) * L]))[s * L:s * L + K]
+    k = int(np.argmax(tot))
+    return k, float(tot[k] / max(np.median(tot), 1e-12))
+
+
+def cfo_from_repeats(x, period, num_repeats=2):
+    """Carrier offset from a signal that repeats itself every `period` samples (x holds num_repeats repeats starting at
+    x[0]): the phase of sum x[n+period] conj(x[n]). Returns cycles/sample, unambiguous within +-0.5/period.
+    Any fixed channel (echoes included) affects every repeat alike, so it does not bias the estimate."""
+    x = np.asarray(x, np.complex128)[:period * num_repeats]
+    return float(np.angle(np.sum(x[period:] * np.conj(x[:-period]))) / (2 * np.pi * period))
+
+
+def cfo_from_pair(a, b, spacing):
+    """Carrier offset from two receptions of the same transmitted piece, `spacing` samples apart (a earlier):
+    the phase of sum b conj(a) over 2*pi*spacing. Returns cycles/sample, unambiguous within +-0.5/spacing; a wide
+    spacing is precise but ambiguous sooner. A fixed channel does not bias it."""
+    return float(np.angle(np.vdot(np.asarray(a, np.complex128), np.asarray(b, np.complex128))) / (2 * np.pi * spacing))
+
+
+def cfo_from_known(x, reference, num_segments=8):
+    """Carrier offset from one known sequence: x (aligned with reference) is multiplied by conj(reference), cut into num_segments
+    pieces, and the average phase step between consecutive pieces is returned as cycles/sample. Unambiguous within
+    +-0.5*num_segments/len(reference). Echoes of comparable strength disturb it; a white-spectrum reference disturbs it least."""
+    z = np.asarray(x, np.complex128)[:len(reference)] * np.conj(reference)
+    L = len(z) // num_segments
+    s = z[:L * num_segments].reshape(num_segments, L).sum(1)
+    return float(np.angle(np.sum(s[1:] * np.conj(s[:-1]))) / (2 * np.pi * L))
+
+
+def cfo_search(x, reference, fmax, num_steps=65):
+    """Carrier offset by brute force: tries num_steps offsets in +-fmax cycles/sample and returns (offset, peak) where
+    the plain correlation of x (aligned with reference) is largest, refined by a parabola. Works at any offset size and
+    low SNR. Cost: about 4 Mi for 65 trials on 256 samples."""
+    z = np.asarray(x, np.complex128)[:len(reference)] * np.conj(reference)
+    f = np.linspace(-fmax, fmax, num_steps)
+    n = np.arange(len(z))
+    p = np.abs(np.exp(-2j * np.pi * f[:, None] * n[None, :]) @ z)
+    k = int(np.argmax(p))
+    d = 0.0
+    if 0 < k < num_steps - 1:
+        den = p[k - 1] - 2 * p[k] + p[k + 1]
+        d = 0.0 if den == 0 else float(np.clip(0.5 * (p[k - 1] - p[k + 1]) / den, -0.5, 0.5))
+    return float(f[k] + d * (f[1] - f[0])), float(p[k])
+
+
+def derotate(x, f, n0=0, phase=0.0):
+    """Remove a carrier offset: x * exp(-j(2*pi*f*(n0+n) + phase)), f in cycles/sample."""
+    return np.asarray(x) * np.exp(-1j * (2 * np.pi * f * (n0 + np.arange(len(x))) + phase))
+
+
+def phase_track(symbols, constellation, gain=0.05, gain2=0.0):
+    """Decision-directed phase-locked loop over equalised symbols: at each symbol the phase error against the
+    nearest point of `constellation` (a komm constellation or an array of points) steers a running phase (first-order with `gain`; gain2 > 0 adds a frequency term).
+    Returns (corrected symbols, phase used per symbol). It can slip by a symmetry angle of the constellation at
+    low SNR. A Python loop: about 24 Mi per 1000 symbols."""
+    s = np.asarray(symbols, np.complex128)
+    out = np.empty_like(s)
+    ph = np.empty(len(s))
+    p, w = 0.0, 0.0
+    pts = np.asarray(constellation.matrix if hasattr(constellation, "matrix") else constellation, np.complex128).ravel()
+    for i in range(len(s)):
+        y = s[i] * np.exp(-1j * p)
+        out[i], ph[i] = y, p
+        d = pts[np.argmin(np.abs(pts - y))]
+        e = (y * np.conj(d)).imag / max(abs(y) * abs(d), 1e-12)
+        w += gain2 * e
+        p += gain * e + w
+    return out, ph
+
+
+def pilot_phase_interp(symbols, pilot_idx, pilot_ref):
+    """Phase (and amplitude) correction from known pilots scattered among symbols: the complex gain measured at
+    each pilot is linearly interpolated across all symbols and divided out. Returns (corrected symbols, gain)."""
+    s = np.asarray(symbols, np.complex128)
+    g = s[pilot_idx] / np.asarray(pilot_ref)
+    n = np.arange(len(s))
+    gi = np.interp(n, pilot_idx, g.real) + 1j * np.interp(n, pilot_idx, g.imag)
+    return s / np.where(np.abs(gi) < 1e-9, 1e-9, gi), gi
+
+
+def clock_drift_fit(positions, times):
+    """Least-squares line through preamble arrival positions (samples, may be fractional) measured at `times`
+    (samples of your own clock). Returns (drift, offset): arrival = offset + drift * time; drift is the sample-clock
+    error as a fraction (1e-6 = 1 ppm)."""
+    a, b = np.polyfit(np.asarray(times, np.float64), np.asarray(positions, np.float64), 1)
+    return float(a), float(b)
+
+
+def fractional_peak(c, k):
+    """Sub-sample position of a correlation peak: parabola through |c| at k-1, k, k+1. Returns k + fraction.
+    Approximate (the true peak shape is rarely a parabola): expect errors up to about 0.2 sample."""
+    if k <= 0 or k >= len(c) - 1:
+        return float(k)
+    a, b, d = abs(c[k - 1]), abs(c[k]), abs(c[k + 1])
+    den = a - 2 * b + d
+    return float(k) if den == 0 else float(k + np.clip(0.5 * (a - d) / den, -0.5, 0.5))
+
+
+def resample(x, ratio=1.0, offset=0.0, num_output_samples=None):
+    """Read x at positions offset + ratio*m (m = 0, 1, ...), by cubic interpolation. ratio = 1 + drift undoes a
+    sample clock that runs slow by `drift`; offset applies a fractional delay. Good for signals occupying less
+    than about half the band; wider signals lose a little at the band edge. Cost: about 0.45 Mi per 1000 samples."""
+    x = np.asarray(x, np.complex128)
+    if num_output_samples is None:
+        num_output_samples = int((len(x) - 1 - offset) / ratio) + 1
+    pos = offset + ratio * np.arange(num_output_samples)
+    i = np.floor(pos).astype(int)
+    u = pos - i
+    xp = np.concatenate([[x[0]], x, [x[-1], x[-1]]])
+    i = np.clip(i, 0, len(x) - 1) + 1
+    a, b, c, d = xp[i - 1], xp[i], xp[i + 1], xp[np.minimum(i + 2, len(xp) - 1)]
+    return b + 0.5 * u * (c - a + u * (2 * a - 5 * b + 4 * c - d + u * (3 * (b - c) + d - a)))
