@@ -136,6 +136,9 @@ from ._sequences_complex.ZadoffChuSequence import ZadoffChuSequence
 from ._sources.DiscreteMemorylessSource import DiscreteMemorylessSource
 from ._sources.MarkovChain import MarkovChain
 
+# IQ extension (see NOTICE-IQ-EXTENSION.md and EXTENSIONS.md): topic modules and their classes
+from . import waveforms
+
 # Util
 from ._util import global_rng
 from ._util.bit_operations import bits_to_int, from_binary, int_to_bits, to_binary
@@ -149,6 +152,9 @@ from ._util.special_functions import boxplus, gaussian_q, gaussian_q_inv, marcum
 
 
 __all__ = [
+    # IQ extension: topic modules
+    "waveforms",
+    # IQ extension: classes
     # _algebra
     "BinaryPolynomial",
     "BinaryPolynomialFraction",
