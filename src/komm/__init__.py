@@ -137,7 +137,8 @@ from ._sources.DiscreteMemorylessSource import DiscreteMemorylessSource
 from ._sources.MarkovChain import MarkovChain
 
 # IQ extension (see NOTICE-IQ-EXTENSION.md and EXTENSIONS.md): topic modules and their classes
-from . import equalization, synchronization, waveforms
+from . import coding, equalization, synchronization, waveforms
+from .coding import IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .synchronization import KeyedSequence
 
@@ -155,12 +156,15 @@ from ._util.special_functions import boxplus, gaussian_q, gaussian_q_inv, marcum
 
 __all__ = [
     # IQ extension: topic modules
+    "coding",
     "equalization",
     "synchronization",
     "waveforms",
     # IQ extension: classes
     "ChannelTracker",
+    "IncrementalRedundancy",
     "KeyedSequence",
+    "LDPCCode",
     # _algebra
     "BinaryPolynomial",
     "BinaryPolynomialFraction",
