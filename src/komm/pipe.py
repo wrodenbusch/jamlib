@@ -146,3 +146,43 @@ class SuccessiveRefinementQuantizer:
             scale = scale / (1 << b)
         return np.asarray(y, np.float64)
 
+
+
+def noise_shaping_filter(weight, num_taps=8):
+    """Feedback taps for shaped_quantize from a frequency weighting. `weight` is a non-negative array over FFT bins
+    (index 0 = centre of the band) saying how much quantisation error matters at each frequency. Returns num_taps
+    complex taps c[1..num_taps] of a monic filter 1 + sum c[k] z^-k whose squared response is approximately
+    proportional to 1/weight, so the error is pushed to where the weight is small (e.g. frequencies the channel has
+    already faded). A flat weight gives all-zero taps (plain quantisation)."""
+    w = np.maximum(np.asarray(weight, np.float64), 1e-9 * float(np.max(weight)))
+    r = np.fft.ifft(w)                                    # autocorrelation of a process with spectrum `weight`
+    p = int(num_taps)
+    R = np.array([[r[(i - j) % len(r)] for j in range(p)] for i in range(p)])
+    a = np.linalg.solve(R + 1e-9 * np.eye(p) * abs(r[0]), -r[1:p + 1])
+    return a
+
+
+def shaped_quantize(x, num_bits, full_scale, taps):
+    """Uniform quantisation of complex samples (num_bits for each of I and Q over +-full_scale) with error feedback:
+    the error made on earlier samples, filtered by `taps` (from noise_shaping_filter), is added before each
+    sample is quantised, so the error spectrum follows the filter instead of being flat. The total error power
+    rises a little; the error at the favoured frequencies falls. Returns (I indices, Q indices), each
+    0..2**num_bits-1; reconstruct with the ordinary cell centres. A Python loop: about 25 Mi per 1000 samples."""
+    x = np.asarray(x, np.complex128)
+    c = np.asarray(taps, np.complex128)
+    p = len(c)
+    L = 1 << num_bits
+    e = np.zeros(p, np.complex128)                        # most recent error first
+    qi = np.empty(len(x), np.uint32)
+    qq = np.empty(len(x), np.uint32)
+    half, step = L / 2, 2.0 * full_scale / L
+    for n in range(len(x)):
+        v = x[n] + (np.dot(c, e) if p else 0.0)
+        a = min(max(int(np.floor(v.real / step + half)), 0), L - 1)
+        b = min(max(int(np.floor(v.imag / step + half)), 0), L - 1)
+        y = ((a + 0.5) - half) * step + 1j * ((b + 0.5) - half) * step
+        if p:
+            e[1:] = e[:-1]
+            e[0] = y - v
+        qi[n], qq[n] = a, b
+    return qi, qq
