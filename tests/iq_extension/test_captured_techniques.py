@@ -36,3 +36,19 @@ def test_shaped_quantize_moves_error_to_low_weight():
     assert shaped < 0.75 * plain
     q0 = pipe.shaped_quantize(x, 3, 2.0, [])
     assert np.array_equal(q0[0], pipe._quantize(x.real, 3, 2.0))
+
+
+def test_cancel_echoes_and_cross_copy_prior():
+    rng = np.random.default_rng(3)
+    s = 1.0 - 2.0 * rng.integers(0, 2, 400)
+    h = np.array([0.3, 1.0, 0.0, 0.6j])
+    r = np.convolve(s, h)[:400]
+    clean, keep = equalization.cancel_echoes(r, h, s)
+    assert keep == 1
+    assert np.allclose(clean[1:], s[:-1])
+    untouched, _ = equalization.cancel_echoes(r, h, np.zeros(400))
+    assert np.allclose(untouched, r)
+    llr = np.array([[1.0, -2.0], [0.5, 4.0], [-1.0, 1.0]])
+    prior = equalization.cross_copy_prior(llr)
+    assert np.allclose(prior, [[-0.5, 5.0], [0.0, -1.0], [1.5, 2.0]])
+    assert np.allclose(equalization.soft_bpsk([0.0, 100.0, -100.0]), [0.0, 1.0, -1.0])

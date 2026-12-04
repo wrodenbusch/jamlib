@@ -174,3 +174,33 @@ class ChannelTracker:
     def rate(self):
         return self._rate
 
+
+
+def cross_copy_prior(llr_copies):
+    """For coded bits that were each sent several times: llr_copies has shape (num_copies, num_bits) with the soft
+    bits of each reception. Returns an array of the same shape whose row i is the sum of all the OTHER rows: what
+    the other copies say about each bit, to be used as prior knowledge when cleaning up copy i (it does not reuse
+    copy i's own noise)."""
+    L = np.asarray(llr_copies, np.float64)
+    return L.sum(0, keepdims=True) - L
+
+
+def soft_bpsk(llr):
+    """Expected value of a BPSK symbol (bit 0 = +1) given its soft bit: tanh(llr / 2), in -1..1. Zero when nothing
+    is known, so cancelling with it removes nothing it is not sure of."""
+    return np.tanh(np.clip(np.asarray(llr, np.float64), -40, 40) / 2.0)
+
+
+def cancel_echoes(received, h, soft_symbols, keep=None):
+    """Soft cancellation of a signal's own echoes. received[n] = sum_k h[k] s[n-k] + noise; soft_symbols are
+    estimates of s (same length as received, e.g. soft_bpsk of prior soft bits, or decisions of an earlier pass).
+    Subtracts the contribution of every tap except tap `keep` (default: the strongest) and returns
+    (cleaned, keep) with cleaned[n] ~ h[keep] * s[n-keep] + noise + what the estimates got wrong.
+    Cost: about 0.05 Mi per 1000 samples per tap."""
+    h = np.asarray(h, np.complex128)
+    if keep is None:
+        keep = int(np.argmax(np.abs(h)))
+    g = h.copy()
+    g[keep] = 0.0
+    r = np.asarray(received, np.complex128)
+    return r - np.convolve(np.asarray(soft_symbols, np.complex128), g)[:len(r)], keep
