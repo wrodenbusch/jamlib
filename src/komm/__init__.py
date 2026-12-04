@@ -137,7 +137,7 @@ from ._sources.DiscreteMemorylessSource import DiscreteMemorylessSource
 from ._sources.MarkovChain import MarkovChain
 
 # IQ extension (see NOTICE-IQ-EXTENSION.md and EXTENSIONS.md): topic modules and their classes
-from . import coding, equalization, interference, synchronization, waveforms
+from . import coding, equalization, impairments, interference, synchronization, waveforms
 from .coding import IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk
@@ -159,6 +159,7 @@ __all__ = [
     # IQ extension: topic modules
     "coding",
     "equalization",
+    "impairments",
     "interference",
     "synchronization",
     "waveforms",
