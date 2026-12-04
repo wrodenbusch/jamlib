@@ -196,3 +196,63 @@ class IncrementalRedundancy:
     def decode(self, num_iterations=30, stop=None):
         return self.code.decode(self.acc, num_iterations, stop=stop)
 
+
+
+def chunks_encode(bits, chunk_bits):
+    """Cut a message into independently verifiable chunks. Returns an array (num_chunks, 8 + chunk_bits + 16):
+    each row is an 8-bit chunk number, chunk_bits message bits (the last chunk zero padded) and a 16-bit check
+    over both. A node that cannot see the whole message (or lacks the means to decode all of it) can still
+    confirm single chunks and pass on only confirmed ones. At most 256 chunks."""
+    b = np.asarray(bits, np.uint8)
+    n = -(-len(b) // chunk_bits)
+    if n > 256:
+        raise ValueError("at most 256 chunks")
+    body = np.zeros((n, chunk_bits), np.uint8)
+    body.ravel()[:len(b)] = b
+    rows = []
+    for i in range(n):
+        head = np.unpackbits(np.array([i], np.uint8))
+        payload = np.concatenate([head, body[i]])
+        c = zlib.crc32(np.packbits(payload).tobytes()) & 0xFFFF
+        rows.append(np.concatenate([payload, np.unpackbits(np.array([c >> 8, c & 255], np.uint8))]))
+    return np.array(rows, np.uint8)
+
+
+class ChunkAssembler:
+    """Collects chunks made by chunks_encode. add(row_bits) checks one received row (hard bits) and stores it if
+    its check passes, returning the chunk number or None; `complete` is True once every chunk is held;
+    message() returns the num_bits message bits (zeros where a chunk is missing); missing() lists absent chunk
+    numbers. A wrong row passes the 16-bit check about once in 65536.
+
+    Parameters:
+        num_bits: message length in bits.
+        chunk_bits: message bits per chunk, as given to chunks_encode."""
+
+    def __init__(self, num_bits, chunk_bits):
+        self.num_bits, self.chunk_bits = int(num_bits), int(chunk_bits)
+        self.num_chunks = -(-self.num_bits // self.chunk_bits)
+        self.body = np.zeros((self.num_chunks, self.chunk_bits), np.uint8)
+        self.have = np.zeros(self.num_chunks, np.bool_)
+
+    def add(self, row_bits):
+        r = np.asarray(row_bits, np.uint8) & 1
+        if len(r) != 8 + self.chunk_bits + 16:
+            return None
+        c = zlib.crc32(np.packbits(r[:-16]).tobytes()) & 0xFFFF
+        if not np.array_equal(r[-16:], np.unpackbits(np.array([c >> 8, c & 255], np.uint8))):
+            return None
+        i = int(np.packbits(r[:8])[0])
+        if i >= self.num_chunks:
+            return None
+        self.body[i], self.have[i] = r[8:-16], True
+        return i
+
+    @property
+    def complete(self):
+        return bool(self.have.all())
+
+    def missing(self):
+        return np.flatnonzero(~self.have)
+
+    def message(self):
+        return self.body.ravel()[:self.num_bits].copy()

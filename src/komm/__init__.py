@@ -138,7 +138,7 @@ from ._sources.MarkovChain import MarkovChain
 
 # IQ extension (see NOTICE-IQ-EXTENSION.md and EXTENSIONS.md): topic modules and their classes
 from . import coding, equalization, impairments, interference, measurement, pipe, radar, synchronization, waveforms
-from .coding import IncrementalRedundancy, LDPCCode
+from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk
 from .pipe import SuccessiveRefinementQuantizer
@@ -169,6 +169,7 @@ __all__ = [
     "waveforms",
     # IQ extension: classes
     "ChannelTracker",
+    "ChunkAssembler",
     "IncrementalRedundancy",
     "KeyedSequence",
     "LDPCCode",

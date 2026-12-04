@@ -66,3 +66,19 @@ def test_gap_detection():
     wrapped = np.roll(blocks, -310, axis=1)  # gap straddles the block edge
     start2, depth2 = interference.find_gap(np.abs(wrapped) ** 2, 40)
     assert abs(start2 - 990) <= 2 and depth2 > 0.9
+
+
+def test_chunks_round_trip_and_rejection():
+    rng = np.random.default_rng(5)
+    bits = rng.integers(0, 2, 1000).astype(np.uint8)
+    rows = coding.chunks_encode(bits, 96)
+    assert rows.shape == (11, 8 + 96 + 16)
+    asm = komm.ChunkAssembler(1000, 96)
+    bad = rows[3].copy()
+    bad[20] ^= 1
+    assert asm.add(bad) is None
+    for i in (5, 0, 10, 1, 2, 4, 6, 7, 8, 9):
+        assert asm.add(rows[i]) == i
+    assert not asm.complete and list(asm.missing()) == [3]
+    assert asm.add(rows[3]) == 3 and asm.complete
+    assert np.array_equal(asm.message(), bits)
