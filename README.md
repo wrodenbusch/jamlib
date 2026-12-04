@@ -1,3 +1,5 @@
+> **This is a modified version of komm** (branch `iq-extension`, based on v0.37.0, GPL-3.0-only). See [NOTICE-IQ-EXTENSION.md](NOTICE-IQ-EXTENSION.md) and [EXTENSIONS.md](EXTENSIONS.md) for what was added and why. The original project is at <https://github.com/rwnobrega/komm>.
+
 # Komm
 
 _A Python library for communication systems._
