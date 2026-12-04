@@ -1,0 +1,176 @@
+"""Channel estimation, equalisation and tracking. A channel here is a tap vector h with y[n] = sum_k h[k] x[n-k]."""
+import numpy as np
+
+
+def estimate_taps(received, reference, num_taps, ridge=1e-3):
+    """Least-squares estimate of num_taps channel taps from a known sequence. received[n] must be aligned so that received[0] is
+    where reference[0] arrives through tap 0; only samples num_taps-1 .. len(reference)-1 are used (those that depend on known
+    samples alone). Returns (h, noise_power): taps and the residual power per sample (noise plus anything the model
+    does not explain). Needs len(reference) well above 2*num_taps. Cost: about 1 Mi for 128 samples and 32 taps."""
+    reference = np.asarray(reference, np.complex128)
+    received = np.asarray(received, np.complex128)
+    n = np.arange(num_taps - 1, len(reference))
+    A = reference[n[:, None] - np.arange(num_taps)[None, :]]
+    G = A.conj().T @ A
+    G += ridge * float(np.trace(G).real) / num_taps * np.eye(num_taps)
+    h = np.linalg.solve(G, A.conj().T @ received[n])
+    e = received[n] - A @ h
+    return h, float(np.mean(np.abs(e) ** 2))
+
+
+def estimate_taps_cyclic(received, reference, num_taps):
+    """Channel taps from a sequence that was sent twice in a row (or with a cyclic prefix): received is one period taken
+    after at least num_taps-1 samples of the previous copy. Frequency-domain division, exact for a flat-spectrum reference
+    such as Zadoff-Chu. Returns the first num_taps taps. Cost: one FFT pair."""
+    R = np.fft.fft(np.asarray(reference, np.complex128))
+    H = np.fft.fft(np.asarray(received, np.complex128)[:len(reference)]) * np.conj(R) / np.maximum(np.abs(R) ** 2, 1e-9)
+    return np.fft.ifft(H)[:num_taps]
+
+
+def estimate_freq(Y, X, pilot_idx, fft_size, num_taps=None):
+    """Frequency response on all fft_size carriers from pilots. Y, X: received and sent values on carriers pilot_idx
+    (FFT order, sorted). With num_taps given, the response is fitted as num_taps time-domain taps (least squares), which
+    averages noise down by about num_taps/len(pilot_idx) and needs len(pilot_idx) >= num_taps; otherwise it is linearly
+    interpolated between pilots. Returns H of length fft_size."""
+    Hp = np.asarray(Y, np.complex128) / np.asarray(X, np.complex128)
+    pilot_idx = np.asarray(pilot_idx)
+    if num_taps:
+        A = np.exp(-2j * np.pi * pilot_idx[:, None] * np.arange(num_taps)[None, :] / fft_size)
+        h = np.linalg.lstsq(A, Hp, rcond=None)[0]
+        return np.fft.fft(h, fft_size)
+    k = np.arange(fft_size)
+    return np.interp(k, pilot_idx, Hp.real, period=fft_size) + 1j * np.interp(k, pilot_idx, Hp.imag, period=fft_size)
+
+
+def prune_taps(h, keep=None, floor=0.0):
+    """Zero the weak taps: keeps the `keep` strongest (if given) and drops any below floor * the strongest
+    magnitude. Removing taps that are only estimation noise lowers the error of everything built on h."""
+    h = np.array(h, np.complex128)
+    a = np.abs(h)
+    if keep is not None and keep < len(h):
+        h[a < np.sort(a)[-keep]] = 0
+    h[a < floor * a.max()] = 0
+    return h
+
+
+def mmse_fde(Y, H, noise_power):
+    """Per-carrier MMSE equaliser: returns (X_hat, noise_var_per_carrier) with X_hat unbiased, for Y = H X + noise
+    and unit-power X. Carriers in a deep fade come back with a large noise variance."""
+    H = np.asarray(H, np.complex128)
+    p = np.maximum(np.abs(H) ** 2, 1e-12)
+    return np.asarray(Y) * np.conj(H) / p, noise_power / p
+
+
+def mmse_fir(h, noise_power, num_taps=None, delay=None):
+    """Linear MMSE equaliser taps for channel h (unit-power white input, white noise). Returns (w, delay, sinr):
+    y = np.convolve(received, w)[delay : delay + num_symbols] estimates the sent samples (unbiased); sinr is the predicted
+    signal to noise-plus-residual-interference ratio. Defaults: num_taps = 4*len(h), delay in the middle.
+    Cost: a linear solve of size num_taps (about 2 Mi for 64 taps)."""
+    h = np.asarray(h, np.complex128)
+    L = len(h)
+    N = num_taps or 4 * L
+    if delay is None:
+        delay = (N + L) // 2 - 1 + int(np.argmax(np.abs(h))) - L // 2
+        delay = int(np.clip(delay, 0, N + L - 2))
+    Hm = np.zeros((N + L - 1, N), np.complex128)        # convolution matrix: (h * w)
+    for i in range(N):
+        Hm[i:i + L, i] = h
+    # received vector r = Hc x + n with Hc[k, m] = h[k - m]; solve for w minimising |w^T r - x[d]|^2
+    R = Hm.conj().T @ Hm + noise_power * np.eye(N)
+    p = Hm.conj().T[:, delay]
+    w = np.linalg.solve(R, p)
+    g = (Hm @ w)[delay]
+    w = w / g
+    mse = float((np.linalg.norm(Hm @ w) ** 2 - 1.0) + noise_power * np.linalg.norm(w) ** 2)
+    return w, delay, 1.0 / max(mse, 1e-9)
+
+
+def dfe(received, h, noise_power, constellation, num_feedforward_taps=None, known=None):
+    """Decision-feedback equaliser, one sample per symbol. received[n] = sum_k h[k] s[n-k] + noise, received[0] holding the
+    first symbol through tap 0 (h is used as estimated; the strongest of the first few taps should be tap 0).
+    A feed-forward MMSE filter handles what is still to come and the already-decided symbols are subtracted
+    through h. Decisions are the nearest point of `constellation` (a komm constellation or an array of points).
+    `known` may give leading symbols that are already known. Returns soft symbol estimates (before the
+    decision). An error can propagate to the next few symbols. A Python loop: about 37 Mi per 1000 symbols."""
+    h = np.asarray(h, np.complex128)
+    L = len(h)
+    num_feedforward_taps = num_feedforward_taps or 2 * L
+    received = np.asarray(received, np.complex128)
+    n = len(received)
+    # feed-forward over received[i..i+num_feedforward_taps-1]; unknowns s[i..i+num_feedforward_taps-1], known past subtracted beforehand
+    Hm = np.zeros((num_feedforward_taps, num_feedforward_taps), np.complex128)
+    for k in range(L):
+        Hm += h[k] * np.eye(num_feedforward_taps, k=-k)
+    R = Hm @ Hm.conj().T + noise_power * np.eye(num_feedforward_taps)
+    f = np.linalg.solve(R, Hm[:, 0])
+    f = f.conj() / np.vdot(f, Hm[:, 0]).conj()
+    out = np.zeros(n, np.complex128)
+    res = np.concatenate([received, np.zeros(num_feedforward_taps + L)])        # decided symbols are cancelled from this as we go
+    kn = 0 if known is None else len(known)
+    pts = np.asarray(constellation.matrix if hasattr(constellation, "matrix") else constellation, np.complex128).ravel()
+    for i in range(n):
+        y = f @ res[i:i + num_feedforward_taps]
+        out[i] = y
+        if i < kn:
+            d = known[i]
+        else:
+            d = pts[np.argmin(np.abs(pts - y))]
+        res[i:i + L] -= d * h
+    return out
+
+
+def rake(received, h, num_fingers=None):
+    """Maximal-ratio combining of the channel's paths: correlates received with the (num_fingers strongest) taps of h and
+    normalises, giving one estimate per sample of the sent sequence, y[n] ~ s[n] + interference + noise. It gathers
+    the energy of every path but does not remove the interference between symbols. Returns (y, gain) where gain = sum |h|^2 over the fingers. Output is len(received) - len(h) + 1 long."""
+    h = prune_taps(h, keep=num_fingers) if num_fingers else np.asarray(h, np.complex128)
+    g = float(np.sum(np.abs(h) ** 2))
+    y = np.convolve(np.asarray(received, np.complex128), np.conj(h[::-1]))[len(h) - 1:len(received)]
+    return y / max(g, 1e-12), g
+
+
+def apply_channel(x, h):
+    """What a tap vector does to a signal: np.convolve(x, h) cut to len(x). For checking a model against data."""
+    return np.convolve(np.asarray(x, np.complex128), h)[:len(x)]
+
+
+def interp_taps(h_a, h_b, frac):
+    """Linear interpolation between two tap estimates of the same link taken at different times: frac = 0 gives
+    h_a, 1 gives h_b; values outside 0..1 extrapolate. frac may be an array (returns one row per value)."""
+    f = np.asarray(frac, np.float64)
+    return np.asarray(h_a) + (np.asarray(h_b) - np.asarray(h_a)) * (f[..., None] if f.ndim else f)
+
+
+class ChannelTracker:
+    """Smooths successive tap estimates of one link and predicts the next. update(h) blends a new estimate in with
+    weight alpha (after rotating out the common phase change since the last one if align=True) and returns the
+    smoothed taps; predict(steps) extrapolates linearly from the last two smoothed estimates; rate() is the
+    relative change per update (0 = static channel, around 1 = nothing in common)."""
+
+    def __init__(self, alpha=0.5, align=False):
+        self.alpha, self.align = alpha, align
+        self.h = None
+        self.prev = None
+        self._rate = 0.0
+
+    def update(self, h):
+        h = np.asarray(h, np.complex128)
+        if self.h is None:
+            self.h = h.copy()
+            return self.h
+        if self.align:
+            h = h * np.exp(-1j * np.angle(np.vdot(self.h, h)))
+        d = float(np.linalg.norm(h - self.h) / max(np.linalg.norm(self.h), 1e-12))
+        self._rate = 0.7 * self._rate + 0.3 * d
+        self.prev = self.h
+        self.h = (1 - self.alpha) * self.h + self.alpha * h
+        return self.h
+
+    def predict(self, steps=1.0):
+        if self.prev is None:
+            return self.h
+        return self.h + steps * (self.h - self.prev)
+
+    def rate(self):
+        return self._rate
+
