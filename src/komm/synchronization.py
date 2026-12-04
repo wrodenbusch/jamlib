@@ -179,6 +179,15 @@ def cfo_from_pair(a, b, spacing):
     return float(np.angle(np.vdot(np.asarray(a, np.complex128), np.asarray(b, np.complex128))) / (2 * np.pi * spacing))
 
 
+def cfo_resolve(fine, coarse, spacing):
+    """Combine a precise but ambiguous carrier-offset estimate with a rough unambiguous one: returns the value
+    fine + m/spacing (m integer) nearest to coarse, in cycles/sample. `fine` is an estimate known only modulo
+    1/spacing (cfo_from_pair or cfo_from_repeats at that spacing), `coarse` any estimate of the same offset
+    (cfo_search, cfo_from_known). The result has the precision of fine provided coarse is within +-0.5/spacing of
+    the truth; beyond that it is wrong by a whole multiple of 1/spacing. Cost: negligible."""
+    return float(fine + np.round((coarse - fine) * spacing) / spacing)
+
+
 def cfo_from_known(x, reference, num_segments=8):
     """Carrier offset from one known sequence: x (aligned with reference) is multiplied by conj(reference), cut into num_segments
     pieces, and the average phase step between consecutive pieces is returned as cycles/sample. Unambiguous within

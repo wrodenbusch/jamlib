@@ -320,3 +320,25 @@ def test_frame_sync_without_signal_and_without_spacing():
         assert False
     except ValueError:
         pass
+def test_cfo_resolve_coarse_fine():
+    # series shake_mixed round 1 (entry B): the same preamble in two blocks 1000 samples apart gives the offset
+    # modulo 0.001; a brute-force search on one 128-sample preamble picks the alias.
+    import numpy as np
+    from komm import synchronization as sync
+    rng = np.random.default_rng(5)
+    ref = sync.KeyedSequence(128, 7).sequence
+    n = np.arange(128)
+    assert abs(sync.cfo_resolve(0.0001, 0.0032, 1000) - 0.0031) < 1e-12
+    assert abs(sync.cfo_resolve(-0.0004, -0.0047, 1000) + 0.0044) < 1e-12
+    e_coarse, e_res = [], []
+    for f in rng.uniform(-0.0048, 0.0048, 60):
+        noise = lambda: np.sqrt(0.25) * (rng.standard_normal(128) + 1j * rng.standard_normal(128))
+        a = ref * np.exp(2j * np.pi * f * n) + noise()
+        b = ref * np.exp(2j * np.pi * f * (n + 1000)) + noise()
+        coarse = sync.cfo_search(a, ref, 0.005, 65)[0]
+        fine = sync.cfo_from_pair(a, b, 1000)
+        assert abs(fine) <= 0.0005 + 1e-12
+        e_coarse.append(abs(coarse - f))
+        e_res.append(abs(sync.cfo_resolve(fine, coarse, 1000) - f))
+    assert np.median(e_res) < 3e-5 and np.median(e_res) < 0.25 * np.median(e_coarse)
+    assert np.mean(np.array(e_res) < 1e-4) > 0.9
