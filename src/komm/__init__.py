@@ -140,15 +140,9 @@ from ._sources.MarkovChain import MarkovChain
 from . import coding, equalization, impairments, interference, measurement, pipe, radar, synchronization, waveforms
 from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
-from .interference import ListenBeforeTalk, PulseTracker
-from .interference import ListenBeforeTalk
-from .interference import BurstAccess
+from .interference import BurstAccess, ListenBeforeTalk, PulseTracker
 from .pipe import SuccessiveRefinementQuantizer
-from .synchronization import KeyedSequence, PilotCarrierTracker
-from .synchronization import FrameSync, KeyedSequence
-from .synchronization import KeyedSequence
-from .synchronization import CarrierOffsetPool
-from .synchronization import KeyedSequence, RepeatDetector
+from .synchronization import CarrierOffsetPool, FrameSync, KeyedSequence, PilotCarrierTracker
 
 # Util
 from ._util import global_rng
@@ -174,18 +168,17 @@ __all__ = [
     "synchronization",
     "waveforms",
     # IQ extension: classes
+    "BurstAccess",
+    "CarrierOffsetPool",
     "ChannelTracker",
     "ChunkAssembler",
     "FrameSync",
     "IncrementalRedundancy",
     "KeyedSequence",
-    "RepeatDetector",
     "LDPCCode",
     "ListenBeforeTalk",
     "PilotCarrierTracker",
     "PulseTracker",
-    "BurstAccess",
-    "CarrierOffsetPool",
     "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",

@@ -44,7 +44,13 @@ def find_tones(x, fft_size=None, k=12.0):
 def excise(x, k=12.0, widen=1):
     """Frequency-domain excision: transforms the whole of x, zeroes every bin (and `widen` neighbours each side)
     whose power exceeds k times the median, and transforms back. Removes strong narrowband emitters together with
-    the slice of your own signal at those frequencies. Returns (y, fraction_of_band_removed)."""
+    the slice of your own signal at those frequencies. Returns (y, fraction_of_band_removed). No window is
+    applied, so a tone that falls between two bins of the transform leaks across the whole band at a level that
+    falls only as 1/distance: a tone 25 dB above noise, half-way between two bins of a 1000-sample block, still leaves about
+    as much power as the noise after excision with widen=2 (measured); widen more, use a longer x, or take the tone out with notch first.
+    The threshold is relative to the median of a noise-like spectrum, whose bins are exponentially distributed:
+    with nothing to remove, k=12 zeroes about 1 bin in 4000, k=6 about 1.5% of bins times (2*widen+1), so a low
+    k removes a noticeable part of a clean signal on every call."""
     x = np.asarray(x, np.complex128)
     X = np.fft.fft(x)
     P = np.abs(X) ** 2
@@ -58,7 +64,12 @@ def excise(x, k=12.0, widen=1):
 def notch(x, freq, width=0.01):
     """Remove one known frequency: subtracts the least-squares fit of a complex tone at `freq` cycles/sample over
     sliding windows of about 1/width samples. Returns y. Narrower width removes less of your own signal but
-    follows a drifting or modulated emitter less well."""
+    follows a drifting or modulated emitter less well. The window is zero-padded at both ends of x, so in the
+    first and last 1/(2*width) samples the fit is short and up to half the tone's amplitude survives there
+    (measured, width 0.005: about 45% of the amplitude at the very ends, essentially nothing mid-block for a
+    steady tone at exactly freq): keep what matters (a preamble) away from the edges, or run notch on a stretch longer than the
+    part you use. Assumes one steady tone per window; a tone whose frequency is off by more than about width
+    is only partly removed."""
     x = np.asarray(x, np.complex128)
     n = np.arange(len(x))
     c = np.exp(-2j * np.pi * freq * n)

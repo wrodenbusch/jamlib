@@ -43,8 +43,14 @@ def detect(x, reference, threshold=0.0, first=False, first_frac=0.5):
     """Find a known sequence in x. Returns (index, metric): index of the start of the best match and its normalised
     correlation in 0..1 (1 = x is a scaled copy of reference there); index is None if metric < threshold. With
     first=True, returns the EARLIEST position whose correlation reaches first_frac of the strongest one (the first
-    arriving path when later echoes are stronger). A carrier offset of more than about 0.2/len(reference) cycles/sample
-    weakens the metric. Cost: as correlate."""
+    arriving path when later echoes are stronger); the returned metric, and the value compared with `threshold`,
+    is then the correlation AT THAT EARLIER POSITION, which can be as low as first_frac times the peak: a
+    threshold tuned on the peak rejects good frames whose first path is weak (choose threshold <= first_frac
+    times the peak value you expect, or call detect without first to decide presence and with first to place the
+    start). The metric is |correlation| normalised by the energy of the window, so in noise it is about
+    sqrt(S/(S+N)) for one path carrying a fraction S/(S+N) of the window's power, and about
+    1/sqrt(len(reference)) on noise alone. A carrier offset of more than about 0.2/len(reference) cycles/sample
+    weakens the metric (see detect_segmented, detect_cfo for larger offsets). Cost: as correlate."""
     x = np.asarray(x, np.complex128)
     reference = np.asarray(reference, np.complex128)
     if len(x) < len(reference):
@@ -57,47 +63,6 @@ def detect(x, reference, threshold=0.0, first=False, first_frac=0.5):
     if first:
         k = int(np.argmax(m >= first_frac * m[k]))
     return (k if m[k] >= threshold else None), float(m[k])
-
-
-class RepeatDetector:
-    """Timing of a known sequence that recurs at the same position in every frame, from frames that are each too weak
-    to detect alone. add(x) correlates one frame with the reference at lags 0..num_lags-1 (x[0] is the earliest
-    sample the sequence can start at; x needs len(reference)+num_lags-1 samples) and adds the normalised magnitudes
-    (the metric of detect) to a running sum, returning this frame's metrics. Magnitudes are summed, so frames add
-    whatever their carrier phase or fading phase: the true lag grows as the number of frames, the noise lags as its
-    square root. best() returns (lag, metric, contrast): the strongest lag, its mean metric per frame, and how many
-    standard deviations of the other lags it stands above their mean (lags within `guard` of the peak are left out;
-    0.0 with too few other lags). forget < 1 multiplies the running sum before each add, so old frames fade out.
-    A sequence that moves by a sample or more between frames (clock drift) smears over lags. Cost: one correlate
-    per frame."""
-
-    def __init__(self, reference, num_lags, forget=1.0):
-        self.reference = np.asarray(reference, np.complex128)
-        self.num_lags, self.forget = int(num_lags), float(forget)
-        self.energy = float(np.sum(np.abs(self.reference) ** 2))
-        self.score = np.zeros(self.num_lags)
-        self.weight = 0.0
-
-    def add(self, x):
-        n = len(self.reference)
-        x = np.asarray(x, np.complex128)[:n + self.num_lags - 1]
-        if len(x) < n + self.num_lags - 1:
-            raise ValueError("x must hold len(reference) + num_lags - 1 samples")
-        p = np.concatenate([[0.0], np.cumsum(np.abs(x) ** 2)])
-        m = np.abs(correlate(x, self.reference)) / np.sqrt(np.maximum(p[n:] - p[:-n], 1e-12) * self.energy)
-        self.score = self.forget * self.score + m
-        self.weight = self.forget * self.weight + 1.0
-        return m
-
-    def best(self, guard=1):
-        if self.weight == 0.0:
-            return None, 0.0, 0.0
-        k = int(np.argmax(self.score))
-        others = np.abs(np.arange(self.num_lags) - k) > guard
-        contrast = 0.0
-        if np.sum(others) >= 3:
-            contrast = float((self.score[k] - np.mean(self.score[others])) / (np.std(self.score[others]) + 1e-12))
-        return k, float(self.score[k] / self.weight), contrast
 
 
 def detect_segmented(x, reference, num_segments=4):
@@ -153,15 +118,23 @@ class FrameSync:
     correlations are also added per lag and `cfo` is the phase of that sum over 2*pi*spacing, in cycles/sample,
     unambiguous within +-0.5/spacing. Every frame is weighted by the inverse of its own power, so a frame
     drowned in a loud burst adds little. `metric` is the mean squared normalised correlation at `lag` (0..1; about
-    1/len(reference) when there is no signal). The delay must be the same in every frame; a carrier offset above
-    about 0.2/len(reference) cycles/sample weakens it. Memory is one number per lag, no frames are kept.
-    Cost: two correlate calls per frame with spacing, one without (about 0.3 Mi each for 160 samples)."""
+    1/len(reference) when there is no signal). contrast(guard) says how far the best lag stands out: the number of
+    standard deviations by which its total exceeds the mean of the other lags (lags within `guard` of it left out;
+    0.0 with fewer than 3 others), which grows about as the square root of the number of frames while each frame
+    alone may be undetectable. forget < 1 multiplies the running totals before each frame, a memory of about
+    1/(1-forget) frames that follows a delay or offset that changes, at the price of a noisier estimate. The delay
+    must be the same in every remembered frame; a carrier offset above about 0.2/len(reference) cycles/sample
+    weakens it. For the offset alone, from pieces whose position is already known, see CarrierOffsetPool.
+    Memory is one number per lag, no frames are kept. Cost: two correlate calls per frame with spacing, one
+    without (about 0.3 Mi each for 160 samples)."""
 
-    def __init__(self, reference, max_lag, spacing=None):
+    def __init__(self, reference, max_lag, spacing=None, forget=1.0):
         self.reference = np.asarray(reference, np.complex128)
         self.max_lag = int(max_lag)
         self.spacing = None if spacing is None else int(spacing)
+        self.forget = float(forget)
         self.num_frames = 0
+        self._weight = 0.0
         self._power = np.zeros(self.max_lag + 1)
         self._pair = np.zeros(self.max_lag + 1, np.complex128)
         self._eref = float(np.sum(np.abs(self.reference) ** 2))
@@ -181,6 +154,10 @@ class FrameSync:
         if len(x) < need:
             raise ValueError(f"frame of {len(x)} samples is shorter than the {need} needed")
         c1 = self._corr(x[:w])
+        if self.forget != 1.0:
+            self._power *= self.forget
+            self._pair *= self.forget
+        self._weight = self.forget * self._weight + (1.0 if self.spacing is None else 2.0)
         self._power += np.abs(c1) ** 2
         if self.spacing is not None:
             c2 = self._corr(x[self.spacing:self.spacing + w])
@@ -195,8 +172,15 @@ class FrameSync:
 
     @property
     def metric(self):
-        n = self.num_frames * (1 if self.spacing is None else 2)
-        return float(self._power[self.lag] / n) if n else 0.0
+        return float(self._power[self.lag] / self._weight) if self._weight else 0.0
+
+    def contrast(self, guard=1):
+        """Standard deviations by which the best lag's total stands above the mean of the other lags."""
+        k = self.lag
+        others = np.abs(np.arange(self.max_lag + 1) - k) > guard
+        if self.num_frames == 0 or np.sum(others) < 3:
+            return 0.0
+        return float((self._power[k] - np.mean(self._power[others])) / (np.std(self._power[others]) + 1e-12))
 
     @property
     def cfo(self):
@@ -282,7 +266,10 @@ class CarrierOffsetPool:
 def cfo_from_known(x, reference, num_segments=8):
     """Carrier offset from one known sequence: x (aligned with reference) is multiplied by conj(reference), cut into num_segments
     pieces, and the average phase step between consecutive pieces is returned as cycles/sample. Unambiguous within
-    +-0.5*num_segments/len(reference). Echoes of comparable strength disturb it; a white-spectrum reference disturbs it least."""
+    +-0.5*num_segments/len(reference). Echoes of comparable strength disturb it; a white-spectrum reference disturbs it least.
+    From a short sequence it is noisy: about 3e-4 cycles/sample rms for 128 samples at 3 dB SNR, which turns the
+    phase by more than a radian across a 1000-sample frame; enough to steer a tracker, not enough to demodulate
+    a long frame on its own (see cfo_from_pair with a wide spacing, CarrierOffsetPool, cfo_resolve)."""
     z = np.asarray(x, np.complex128)[:len(reference)] * np.conj(reference)
     L = len(z) // num_segments
     s = z[:L * num_segments].reshape(num_segments, L).sum(1)
@@ -291,8 +278,15 @@ def cfo_from_known(x, reference, num_segments=8):
 
 def cfo_search(x, reference, fmax, num_steps=65):
     """Carrier offset by brute force: tries num_steps offsets in +-fmax cycles/sample and returns (offset, peak) where
-    the plain correlation of x (aligned with reference) is largest, refined by a parabola. Works at any offset size and
-    low SNR. Cost: about 4 Mi for 65 trials on 256 samples."""
+    the plain correlation of x (aligned with reference) is largest, refined by a parabola. Not limited by an
+    ambiguity range (any offset within +-fmax is found) and usable at low SNR, but only as fine as the reference
+    is long: the correlation peak is about 1/len(reference) cycles/sample wide, so the error is a fraction of
+    that (about 1e-4 cycles/sample rms for 256 samples at 0 dB SNR, measured; worse if the grid step 2*fmax/(num_steps-1)
+    exceeds about 0.5/len(reference), when the peak can fall between trials and be missed). It is a coarse
+    stage: over a frame much longer than the reference the leftover offset still turns the phase by many
+    radians, so follow it with a fine estimate (cfo_from_pair across the frame, cfo_resolve, or a tracker).
+    x must already be aligned with the reference to within a sample or two. Cost: about 4 Mi for 65 trials on
+    256 samples."""
     z = np.asarray(x, np.complex128)[:len(reference)] * np.conj(reference)
     f = np.linspace(-fmax, fmax, num_steps)
     n = np.arange(len(z))
