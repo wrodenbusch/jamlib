@@ -414,3 +414,54 @@ def test_pulse_tracker_reports_nothing_without_a_train():
         p[s:s + 80] = 50.0
     tr.update(p, 0)
     assert tr.fit() is None and not tr.mask(12000, 5000, 50, 300).any()
+
+
+def _pulse_trace(n=60000, period=5617.7, width=130, strays=(3000, 9500, 20011, 41234)):
+    rng = np.random.default_rng(7)
+    p = rng.exponential(0.5, n)
+    starts = [int(round(700 + k * period)) for k in range(int((n - 900) // period) + 1)]
+    for s in starts:
+        p[s:s + width] += 100.0
+    for s in strays:
+        p[s:s + 12] += 60.0
+    return p, starts
+
+
+def test_pulse_tracker_min_width_ignores_short_bursts():
+    from komm.interference import PulseTracker
+    p, starts = _pulse_trace()
+    plain = PulseTracker(4.0, min_gap=1000)
+    strict = PulseTracker(4.0, min_gap=1000, min_width=60)
+    for b in range(0, len(p), 1000):
+        plain.update(p[b:b + 1000], b)
+        strict.update(p[b:b + 1000], b)
+    assert plain.fit() is None                              # the short bursts spoil the fit
+    a, period = strict.fit()
+    assert abs(period - 5617.7) < 1.0
+    assert len(strict.starts) == len(starts)
+    assert max(abs(s - t) for s, t in zip(strict.starts, starts)) <= 8
+    assert 130 <= strict.width <= 130 + 16
+    m = strict.mask(0, len(p))
+    assert all(m[s:s + 130].all() for s in starts)
+    assert m.mean() < 0.05
+
+
+def test_pulse_tracker_min_width_same_for_any_block_size():
+    from komm.interference import PulseTracker
+    p, _ = _pulse_trace(strays=(990, 5995, 20011))          # bursts and pulses that straddle block edges
+    got = []
+    for size in (1000, 137, len(p)):
+        tr = PulseTracker(4.0, min_gap=1000, min_width=60)
+        for b in range(0, len(p), size):
+            tr.update(p[b:b + size], b)
+        got.append((list(tr.starts), tr.width))
+    assert got[0] == got[1] == got[2]
+
+
+def test_pulse_tracker_min_width_zero_keeps_every_run():
+    from komm.interference import PulseTracker
+    p, starts = _pulse_trace(strays=(3000,))
+    tr = PulseTracker(4.0, min_gap=1000)
+    for b in range(0, len(p), 1000):
+        tr.update(p[b:b + 1000], b)
+    assert len(tr.starts) == len(starts) + 1

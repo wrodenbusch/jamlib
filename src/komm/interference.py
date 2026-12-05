@@ -152,7 +152,8 @@ class PulseTracker:
     update(power, t0) takes |x|^2 of consecutive samples, the first at absolute sample index t0 (feed blocks in
     order). A pulse is a run where the moving average of power over `smooth` samples exceeds `threshold`; runs that
     begin less than min_gap after the start of the previous pulse are counted as part of it, so a dip inside a
-    pulse does not make a second one. fit() returns (t_ref, period): a least-squares line through the last `memory`
+    pulse does not make a second one, and runs shorter than min_width are ignored altogether (a pulse is taken
+    up once it has lasted that long, which may be one block after it began). fit() returns (t_ref, period): a least-squares line through the last `memory`
     pulse starts, period in samples (fractional), or None until min_pulses starts lie within `tolerance` samples
     of one line. Missed pulses are bridged (gaps of whole multiples of the period); a stray detection spoils the
     fit until it has left the memory. mask(t0, n, before, after) is a boolean array over samples t0..t0+n-1, True
@@ -166,42 +167,52 @@ class PulseTracker:
         min_gap: least spacing of two pulse starts in samples.
         tolerance: largest deviation of a start from the fitted line, in samples.
         min_pulses: starts needed before a period is reported (at least 2).
-        memory: number of most recent starts kept for the fit."""
+        memory: number of most recent starts kept for the fit.
+        min_width: least duration of a run, in samples, for it to count as a pulse (0: any run counts)."""
 
-    def __init__(self, threshold, smooth=8, min_gap=200, tolerance=6.0, min_pulses=3, memory=12):
+    def __init__(self, threshold, smooth=8, min_gap=200, tolerance=6.0, min_pulses=3, memory=12, min_width=0):
         self.threshold, self.smooth, self.min_gap = float(threshold), int(smooth), int(min_gap)
         self.tolerance, self.min_pulses, self.memory = float(tolerance), max(int(min_pulses), 2), int(memory)
+        self.min_width = int(min_width)
         self.starts = []
         self.width = 0
         self._tail = np.zeros(self.smooth - 1)
         self._was_on = False
+        self._run = None                                    # start of the run that is on now, if any
+        self._counted = False                               # whether that run has been taken as a pulse
         self._fit = None
         self._fit_for = None
+
+    def _note(self, end):
+        """The current run has lasted until `end` (exclusive): take it as a pulse once it is long enough."""
+        if self._run is None or end - self._run < self.min_width:
+            return
+        if not self._counted:
+            self._counted = True
+            if not self.starts or self._run - self.starts[-1] >= self.min_gap:
+                self.starts.append(self._run)
+        self.width = max(self.width, end - self.starts[-1])
 
     def update(self, power, t0):
         p = np.asarray(power, np.float64)
         if len(p) == 0:
             return
+        t0 = int(t0)
         c = np.concatenate([[0.0], np.cumsum(np.concatenate([self._tail, p]))])
         on = (c[self.smooth:] - c[:-self.smooth]) > self.threshold * self.smooth
         edge = np.diff(np.concatenate([[self._was_on], on]).astype(np.int8))
-        if self._was_on and self.starts:                    # a pulse still on at the start of this block
-            off = np.flatnonzero(~on)
-            end = int(t0) + (int(off[0]) if len(off) else len(on))
-            self.width = max(self.width, end - self.starts[-1])
-        for j in np.flatnonzero(edge == 1):
-            t = int(t0) + int(j) - (self.smooth - 1)
-            off = np.flatnonzero(~on[j:])
-            end = int(t0) + int(j) + (int(off[0]) if len(off) else len(on) - int(j))
-            if self.starts and t - self.starts[-1] < self.min_gap:
-                self.width = max(self.width, end - self.starts[-1])
-                continue
-            self.starts.append(t)
-            self.width = max(self.width, end - t)
+        for j in np.flatnonzero(edge):
+            if edge[j] > 0:
+                self._run, self._counted = t0 + int(j) - (self.smooth - 1), False
+            else:
+                self._note(t0 + int(j))
+                self._run = None
+        self._was_on = bool(on[-1])
+        if self._was_on:                                    # still on at the end of this block
+            self._note(t0 + len(on))
         self.starts = self.starts[-self.memory:]
         if self.smooth > 1:
             self._tail = np.concatenate([self._tail, p])[-(self.smooth - 1):]
-        self._was_on = bool(on[-1])
 
     def fit(self):
         key = (len(self.starts), self.starts[-1] if self.starts else None)
