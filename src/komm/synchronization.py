@@ -398,6 +398,42 @@ class PilotCarrierTracker:
         """Carrier phase in radians at sample offsets counted from the start of the last pilot (any offsets, e.g. the
         data that follows it), extrapolated from the tracked phase and frequency."""
         return self.phi + 2 * np.pi * self.f * np.asarray(offsets, float)
+def pilot_phase_line(symbols, pilot_idx, pilot_ref, max_slope=None):
+    """One common phase line (a constant phase plus a constant phase step per symbol, i.e. a residual carrier offset)
+    fitted through ALL known pilots scattered among symbols, and removed from every symbol. Returns
+    (corrected symbols, phase, slope): corrected[n] = symbols[n] * exp(-j(phase + slope*n)), phase in radians at
+    symbol 0, slope in radians per symbol (divide by 2*pi for cycles/symbol). pilot_ref is the sent pilot value(s),
+    a scalar or one per pilot. The fit is coherent: it takes the slope at which the pilots, multiplied by
+    conj(pilot_ref), add up to the largest sum (searched over +-max_slope, default pi / the smallest pilot spacing,
+    the largest step equally spaced pilots can tell apart), so phases near +-pi do not wrap, weak pilots count
+    less, and the noise of N pilots is averaged: the phase error is about 1/sqrt(2*N*SNR) radians, against
+    1/sqrt(2*SNR) per pilot for pilot_phase_interp. Two numbers describe the whole stretch: it does not follow a
+    phase that bends within it, and it leaves amplitudes alone. Cost: about 4*N + 40 sums over N pilots (under
+    1 Mi for 60 pilots)."""
+    s = np.asarray(symbols, np.complex128)
+    idx = np.asarray(pilot_idx, int)
+    g = s[idx] * np.conj(pilot_ref)
+    n = idx - idx.mean()
+    span = max(float(idx.max() - idx.min()), 1.0)
+    if max_slope is None:
+        max_slope = np.pi / max(float(np.min(np.diff(np.sort(idx)))), 1.0) if len(idx) > 1 else 0.0
+    slope = 0.0
+    if len(idx) > 1 and max_slope > 0:
+        step = np.pi / (2 * span)                      # a quarter of the peak's width
+        half = int(np.ceil(max_slope / step))
+        for b in (step * np.arange(-half, half + 1), None):
+            if b is None:
+                b = slope + step / 8 * np.arange(-10, 11)
+            p = np.abs(np.exp(-1j * b[:, None] * n[None, :]) @ g)
+            k = int(np.argmax(p))
+            d = 0.0
+            if 0 < k < len(b) - 1:
+                den = p[k - 1] - 2 * p[k] + p[k + 1]
+                d = 0.0 if den == 0 else float(np.clip(0.5 * (p[k - 1] - p[k + 1]) / den, -0.5, 0.5))
+            slope = float(b[k] + d * (b[1] - b[0]))
+    phase = float(np.angle(np.sum(g * np.exp(-1j * slope * n))) - slope * idx.mean())
+    phase = float((phase + np.pi) % (2 * np.pi) - np.pi)
+    return s * np.exp(-1j * (phase + slope * np.arange(len(s)))), phase, slope
 
 
 def clock_drift_fit(positions, times):

@@ -596,3 +596,46 @@ def test_repeat_detector_finds_timing_single_frames_cannot():
         moved[20:212] = ref
         fading.add(moved)
     assert fading.best()[0] == 20 and fading.weight < 2.0 + 1e-9
+def _pilot_case(rng, n=800, every=16, noise=0.0, phase=0.0, slope=0.0):
+    s = np.exp(1j * (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, n)))
+    idx = np.arange(every - 1, n, every)
+    w = np.sqrt(noise / 2) * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
+    return s, idx, s * np.exp(1j * (phase + slope * np.arange(n))) + w
+
+
+def test_pilot_phase_line_recovers_phase_and_slope():
+    rng = np.random.default_rng(5)
+    # a phase near pi and a drift of several turns over the stretch: angles of single pilots would wrap
+    for phase, slope in ((3.1, 0.02), (-3.0, -0.15), (0.3, 0.0), (1.0, 0.19)):
+        s, idx, y = _pilot_case(rng, phase=phase, slope=slope)
+        out, ph, sl = sync.pilot_phase_line(y, idx, s[idx])
+        assert abs(sl - slope) < 2e-5 and abs(np.angle(np.exp(1j * (ph - phase)))) < 5e-3
+        assert np.max(np.abs(out - s)) < 0.02
+    # unequally spaced pilots, a scalar pilot value, and a single pilot (phase only)
+    s, _, _ = _pilot_case(rng)
+    idx = np.sort(rng.choice(800, 40, replace=False))
+    s[idx] = 1j
+    out, ph, sl = sync.pilot_phase_line(s * np.exp(1j * (-2.0 + 0.004 * np.arange(800))), idx, 1j, max_slope=0.05)
+    assert abs(sl - 0.004) < 2e-5 and np.max(np.abs(out - s)) < 0.02
+    out, ph, sl = sync.pilot_phase_line(s * np.exp(0.7j), idx[:1], 1j)
+    assert sl == 0.0 and abs(ph - 0.7) < 1e-9
+
+
+def test_pilot_phase_line_averages_noise_over_all_pilots():
+    # 0 dB per symbol, 50 pilots: the line is good to about 0.1 rad where single pilots are off by about 0.7 rad
+    rng = np.random.default_rng(6)
+    err_line, err_interp, err_none, ph_err = [], [], [], []
+    for _ in range(40):
+        phase, slope = rng.uniform(-np.pi, np.pi), rng.uniform(-0.01, 0.01)
+        s, idx, y = _pilot_case(rng, noise=1.0, phase=phase, slope=slope)
+        data = np.setdiff1d(np.arange(800), idx)
+        out, ph, sl = sync.pilot_phase_line(y, idx, s[idx])
+        wrong = lambda z: np.mean((np.sign(z[data].real) != np.sign(s[data].real))
+                                  | (np.sign(z[data].imag) != np.sign(s[data].imag)))
+        err_line.append(wrong(out))
+        err_interp.append(wrong(sync.pilot_phase_interp(y, idx, s[idx])[0]))
+        err_none.append(wrong(s + (y - s * np.exp(1j * (phase + slope * np.arange(800))))))
+        ph_err.append(np.max(np.abs(np.angle(np.exp(1j * (ph + sl * np.arange(800) - phase - slope * np.arange(800)))))))
+    assert np.median(ph_err) < 0.25
+    assert np.mean(err_line) < np.mean(err_none) + 0.02            # close to knowing the phase exactly
+    assert np.mean(err_line) < 0.75 * np.mean(err_interp)
