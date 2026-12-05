@@ -75,3 +75,62 @@ def test_clock():
     assert np.allclose(sync.resample(x, 1.0, 0.0), x)
     c = np.exp(-(np.arange(11) - 5.3) ** 2 / 4.0)
     assert abs(sync.fractional_peak(c, 5) - 5.3) < 0.1
+
+
+def _bursts(rng, num, snr_db, f0, lags, loud=None, length=400, L=128):
+    ref = np.exp(2j * np.pi * rng.random(L))
+    out = []
+    for b in range(num):
+        x = np.zeros(length, np.complex128)
+        x[lags[b]:lags[b] + L] = ref
+        x = x * np.exp(2j * np.pi * (rng.random() + f0 * (np.arange(length) + 1000 * b)))
+        x = x + (rng.normal(size=length) + 1j * rng.normal(size=length)) * 10 ** (-snr_db / 20) / np.sqrt(2)
+        if loud == b:
+            x = x + 30 * (rng.normal(size=length) + 1j * rng.normal(size=length))
+        out.append(x)
+    return ref, out
+
+
+def test_cfo_search_bursts():
+    rng = np.random.default_rng(11)
+    # clean: exact offset (between grid points), position and a metric near 1
+    ref, bursts = _bursts(rng, 4, 40, 0.00213, [17] * 4)
+    f, lag, m = sync.cfo_search_bursts(bursts, ref, 0.005, 101, max_lag=64)
+    assert abs(f - 0.00213) < 3e-5 and lag == 17 and m > 0.95
+    f, lags, m = sync.cfo_search_bursts(bursts, ref, 0.005, 101, max_lag=64, common_lag=False)
+    assert abs(f - 0.00213) < 3e-5 and lags == [17] * 4 and m > 0.95
+    # one burst with max_lag 0 is cfo_search on the grid
+    f1 = sync.cfo_search_bursts([bursts[0][17:]], ref, 0.005, 101)[0]
+    assert abs(f1 - sync.cfo_search(bursts[0][17:], ref, 0.005, 101)[0]) < 2e-5
+    # noise only: low metric; no bursts: zeros; short burst: error
+    noise = [rng.normal(size=400) + 1j * rng.normal(size=400) for _ in range(4)]
+    assert sync.cfo_search_bursts(noise, ref, 0.005, 101, max_lag=64)[2] < 0.3
+    assert sync.cfo_search_bursts([], ref, 0.005) == (0.0, 0, 0.0)
+    assert sync.cfo_search_bursts([], ref, 0.005, common_lag=False) == (0.0, [], 0.0)
+    try:
+        sync.cfo_search_bursts([np.zeros(100)], ref, 0.005, max_lag=64)
+        assert False
+    except ValueError:
+        pass
+
+
+def test_cfo_search_bursts_pools_weak_bursts():
+    rng = np.random.default_rng(12)
+    miss = {"one": 0, "all": 0, "loud": 0, "loud_unnormalised": 0, "own_lag": 0, "common_on_jitter": 0}
+    trials = 40
+    for _ in range(trials):
+        f0 = rng.uniform(-0.0045, 0.0045)
+        d = int(rng.integers(0, 65))
+        ref, bursts = _bursts(rng, 8, -12, f0, [d] * 8, loud=0)
+        miss["loud"] += abs(sync.cfo_search_bursts(bursts, ref, 0.005, 101, max_lag=64)[0] - f0) > 1e-3
+        fu = sync.detect_cfo(np.concatenate(bursts), ref, 0.005, 101, offsets=[400 * i for i in range(8)], max_index=64)[1]
+        miss["loud_unnormalised"] += abs(fu - f0) > 1e-3
+        miss["all"] += abs(sync.cfo_search_bursts(bursts[1:], ref, 0.005, 101, max_lag=64)[0] - f0) > 1e-3
+        miss["one"] += abs(sync.cfo_search_bursts(bursts[1:2], ref, 0.005, 101, max_lag=64)[0] - f0) > 1e-3
+        lags = [int(v) for v in rng.integers(0, 65, 8)]
+        ref, bursts = _bursts(rng, 8, -12, f0, lags)
+        miss["own_lag"] += abs(sync.cfo_search_bursts(bursts, ref, 0.005, 101, 64, common_lag=False)[0] - f0) > 1e-3
+        miss["common_on_jitter"] += abs(sync.cfo_search_bursts(bursts, ref, 0.005, 101, 64)[0] - f0) > 1e-3
+    assert miss["all"] <= 0.1 * trials < 0.25 * trials <= miss["one"]          # bursts add up
+    assert miss["loud"] <= 0.1 * trials < 0.4 * trials <= miss["loud_unnormalised"]   # a loud burst does not dominate
+    assert miss["own_lag"] <= 0.2 * trials < 0.4 * trials <= miss["common_on_jitter"]  # per-burst position follows a moving delay

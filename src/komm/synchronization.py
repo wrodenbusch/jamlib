@@ -300,56 +300,93 @@ def cfo_search(x, reference, fmax, num_steps=65):
 
 
 class CarrierSearchPool:
-    """Carrier offset by brute force (as cfo_search), pooled over many bursts of one link. add(x) takes one burst,
-    aligned with the known `reference` to within a sample or two, correlates it with the reference at num_steps
-    offsets evenly spaced in +-fmax cycles/sample, and adds the squared magnitudes to a running total per offset;
-    `estimate` is the offset with the largest total, refined by a parabola (0.0 before any burst). Only magnitudes
-    are added, so the gain, phase and exact delay may differ from burst to burst; the offset must be common to
-    them. A burst is searched coherently and bursts are combined without their phases, so the total peaks at the
-    true offset while each burst alone may put its largest cell anywhere on the grid. Measured for 128 samples
-    over +-0.05 (257 steps) at -18 dB SNR: 56% of single bursts pick a wrong cell and the median of 32 per-burst
-    cfo_search values is off by 6e-3 cycles/sample rms, while the pool of 32 always found the right peak, with
-    4.8e-4 rms (2.5e-4 from 128 bursts; 3.4e-4 from 128 at -21 dB). When the searched range is no wider than
-    the peak (+-0.005 for 128 samples) single bursts cannot go far wrong and the pool is only about 20% better
-    than the median of their estimates. Not limited by an ambiguity range. The precision remains that of one
-    reference length (peak about 1/len(reference) wide, the error a fraction of it falling slowly with the number
-    of bursts), so over a frame much longer than the reference it is a coarse stage, as cfo_search is. Each
-    burst may be given its own
-    reference of the same length (add(x, reference)), for links that change their known sequence. contrast() is
-    the number of standard deviations by which the best cell's total exceeds the mean of the cells more than one
-    peak width away (0.0 with fewer than 8 such cells): measured 12 (median; never below 6) for 32 bursts at -18 dB as above against 2.6
-    (median; up to 8) on noise alone. forget < 1 multiplies the totals before each burst, a memory of about 1/(1-forget) bursts that follows
-    a drifting offset at the price of a noisier estimate. The grid step 2*fmax/(num_steps-1) should not exceed
-    about 0.5/len(reference) or the peak can fall between trials. Memory is one number per grid cell, no bursts
-    are kept. Cost: one num_steps x len(reference) matrix product per burst (about 4 Mi for 65 x 256)."""
+    """Carrier offset by brute force (as cfo_search), pooled over many bursts of one link. add(x) takes one burst
+    holding the known `reference`, correlates it with the reference at num_steps offsets evenly spaced in +-fmax
+    cycles/sample (and, with max_lag > 0, at each start position 0..max_lag), and adds the result to a running
+    total per cell; `estimate` is the offset with the largest total, refined by a parabola (0.0 before any
+    burst). Only magnitudes are added, so the gain and phase may differ from burst to burst; the offset must be
+    common to them. A burst is searched coherently and bursts are combined without their phases, so the total
+    peaks at the true offset while each burst alone may put its largest cell anywhere on the grid. Measured for
+    128 samples over +-0.05 (257 steps) at -18 dB SNR: 56% of single bursts pick a wrong cell and the median of 32
+    per-burst cfo_search values is off by 6e-3 cycles/sample rms, while the pool of 32 always found the right
+    peak, with 4.8e-4 rms (2.5e-4 from 128 bursts; 3.4e-4 from 128 at -21 dB). When the searched range is no
+    wider than the peak (+-0.005 for 128 samples) single bursts cannot go far wrong and the pool is only about
+    20% better than the median of their estimates. Not limited by an ambiguity range. The precision remains
+    that of one reference length (peak about 1/len(reference) wide, the error a fraction of it falling slowly
+    with the number of bursts), so over a frame much longer than the reference it is a coarse stage, as
+    cfo_search is. Each burst may be given its own reference of the same length (add(x, reference)), for links
+    that change their known sequence.
 
-    def __init__(self, reference, fmax, num_steps=65, forget=1.0):
+    What is added per cell: by default the squared correlation magnitude, so a strong burst counts for more.
+    With normalize=True it is the magnitude divided by the norms of the reference and of the burst's own window
+    (0..1, as detect), so a burst drowned in a loud pulse adds at most as much as any other.
+
+    Start position: max_lag = 0 takes every burst as aligned with the reference to within a sample or two.
+    With max_lag > 0 and common_lag=True the reference is taken to start at the same position in every burst and
+    the best (offset, position) cell of the summed table wins; with common_lag=False each burst contributes its
+    own best position per offset, which follows a delay that changes from burst to burst but lets every burst
+    add its largest noise cell too (measured with 8 bursts of a 128-sample reference at -15 dB SNR, 65 positions,
+    normalize=True: misses 7% with a common position, 34% without, when the delay is in fact common; 75% against
+    34% when it differs per burst). `lag` is the common position, or the list of per-burst positions; `metric`
+    is the mean per-burst contribution at the winner (with normalize=True: 0..1, about 1/sqrt(len(reference))
+    on noise, more the more cells are searched).
+
+    contrast() is the number of standard deviations by which the best cell's total exceeds the mean of the cells
+    more than one peak width away (0.0 with fewer than 8 such cells): measured 12 (median; never below 6) for 32
+    bursts at -18 dB as above against 2.6 (median; up to 8) on noise alone. forget < 1 multiplies the totals
+    before each burst, a memory of about 1/(1-forget) bursts that follows a drifting offset at the price of a
+    noisier estimate. The grid step 2*fmax/(num_steps-1) should not exceed about 0.5/len(reference) or the peak
+    can fall between trials. Memory is one number per (offset, position) cell (plus one position per offset and
+    burst when common_lag=False); no bursts are kept. Cost: num_steps*(max_lag+1) inner products of
+    len(reference) samples per burst (about 4 Mi for 65 x 256 at max_lag 0; about 0.5 ms per burst for 101
+    offsets, 65 positions, 128 samples, measured)."""
+
+    def __init__(self, reference, fmax, num_steps=65, forget=1.0, max_lag=0, normalize=False, common_lag=True):
         self.reference = np.asarray(reference, np.complex128)
         self.freqs = np.linspace(-float(fmax), float(fmax), int(num_steps))
         self.forget = float(forget)
+        self.max_lag, self.normalize, self.common_lag = int(max_lag), bool(normalize), bool(common_lag)
         self.count = 0
         self.scores = np.zeros(len(self.freqs))
+        self._table = np.zeros((len(self.freqs), self.max_lag + 1))
+        self._lags = []
         self._rot = np.exp(-2j * np.pi * self.freqs[:, None] * np.arange(len(self.reference))[None, :])
 
     def add(self, x, reference=None):
-        """Take in one burst (x[0] = start of the reference); returns the estimate with it included."""
+        """Take in one burst (the reference starts at x[0], or within x[0..max_lag]); returns the estimate with it
+        included."""
         ref = self.reference if reference is None else np.asarray(reference, np.complex128)
-        n = len(self.reference)
+        n, K = len(self.reference), self.max_lag + 1
         x = np.asarray(x, np.complex128)
-        if len(ref) != n or len(x) < n:
-            raise ValueError(f"burst of {len(x)} samples and reference of {len(ref)} must both cover {n} samples")
+        if len(ref) != n or len(x) < K - 1 + n:
+            raise ValueError(f"burst of {len(x)} samples and reference of {len(ref)} must cover {K - 1 + n} and {n} samples")
+        w = np.lib.stride_tricks.sliding_window_view(x[:K - 1 + n], n)
+        c = np.abs((self._rot * np.conj(ref)[None, :]) @ w.T)
+        if self.normalize:
+            c = c / (np.linalg.norm(w, axis=1)[None, :] * float(np.linalg.norm(ref)) + 1e-12)
+        else:
+            c = c ** 2
         if self.forget != 1.0:
-            self.scores *= self.forget
-        self.scores += np.abs(self._rot @ (x[:n] * np.conj(ref))) ** 2
+            self._table *= self.forget
+            self.scores = self.scores * self.forget
+        if self.common_lag:
+            self._table += c
+            self.scores = self._table.max(axis=1)
+        else:
+            self.scores = self.scores + c.max(axis=1)
+            self._lags.append(c.argmax(axis=1))
         self.count += 1
         return self.estimate
+
+    def _best(self):
+        return int(np.argmax(self.scores))
 
     @property
     def estimate(self):
         if self.count == 0:
             return 0.0
         p = self.scores
-        k = int(np.argmax(p))
+        k = self._best()
         d = 0.0
         if 0 < k < len(p) - 1:
             den = p[k - 1] - 2 * p[k] + p[k + 1]
@@ -357,15 +394,40 @@ class CarrierSearchPool:
         step = self.freqs[1] - self.freqs[0] if len(p) > 1 else 0.0
         return float(self.freqs[k] + d * step)
 
+    @property
+    def lag(self):
+        """The start position at the winning offset: one number (common_lag) or one per burst."""
+        if self.common_lag:
+            return int(np.argmax(self._table[self._best()])) if self.count else 0
+        return [int(a[self._best()]) for a in self._lags]
+
+    @property
+    def metric(self):
+        """Mean per-burst contribution at the winning offset (meaningful with forget = 1)."""
+        return float(self.scores[self._best()] / self.count) if self.count else 0.0
+
     def contrast(self):
         """Standard deviations by which the best cell's total stands above the mean of the cells away from it."""
         if self.count == 0:
             return 0.0
-        k = int(np.argmax(self.scores))
+        k = self._best()
         others = np.abs(self.freqs - self.freqs[k]) > 1.0 / len(self.reference)
         if np.sum(others) < 8:
             return 0.0
         return float((self.scores[k] - np.mean(self.scores[others])) / (np.std(self.scores[others]) + 1e-12))
+
+
+def cfo_search_bursts(bursts, reference, fmax, num_steps=65, max_lag=0, common_lag=True):
+    """Carrier offset by brute force over a list of bursts that each hold the same known `reference`: a
+    CarrierSearchPool with normalize=True fed with every burst (see there for what is searched, what it costs and
+    where it stops working). Returns (offset, lag, metric): the offset in cycles/sample; the common start
+    position, or the list of per-burst positions when common_lag is False; and the mean normalised correlation
+    per burst at the winner (0..1). Every burst must be at least max_lag + len(reference) long. No bursts gives
+    (0.0, 0 or [], 0.0)."""
+    pool = CarrierSearchPool(reference, fmax, num_steps, max_lag=max_lag, normalize=True, common_lag=common_lag)
+    for x in bursts:
+        pool.add(x)
+    return pool.estimate, pool.lag, pool.metric
 
 
 def derotate(x, f, n0=0, phase=0.0):
