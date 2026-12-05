@@ -71,6 +71,49 @@ def estimate_taps_around_peak(received, reference, num_taps, precursor, peak=Non
     return start, h, noise_power
 
 
+def estimate_taps_sparse(received, reference, num_taps, max_paths=8, floor=0.3):
+    """Least-squares estimate of a channel that has only a few paths somewhere within num_taps, from a known sequence
+    (same alignment as estimate_taps). The lags are chosen first and only those are fitted: the lag whose reference
+    copy correlates best with what is still unexplained is added, all chosen lags are refitted, and this repeats until
+    max_paths lags are in or the best remaining correlation falls below floor * the first one. The final fit uses the
+    samples from the last chosen lag to len(reference)-1. Returns (h, noise_power): num_taps taps, zero off the chosen
+    lags, and the residual power per sample corrected for the number of fitted gains. With K paths the tap error power
+    is about noise_power * K / samples instead of noise_power * num_taps / samples, and it still works when
+    len(reference) is below 2*num_taps, where estimate_taps does not (it needs len(reference) - num_taps well above
+    max_paths). A path weaker than floor * the strongest, and every path beyond max_paths, is left out and counted as
+    noise, so on a channel with many comparable taps it is worse than estimate_taps. An all-zero input gives zero taps
+    and noise_power 0. Cost: one fit of at most max_paths gains per chosen lag, 1 to 1.5 times estimate_taps for
+    192 samples, 56 taps and 3 to 5 paths."""
+    reference = np.asarray(reference, np.complex128)
+    received = np.asarray(received, np.complex128)
+    n = np.arange(num_taps - 1, len(reference))
+    A = reference[n[:, None] - np.arange(num_taps)[None, :]]
+    y = received[n]
+    h = np.zeros(num_taps, np.complex128)
+    chosen = []
+    residual = y
+    top = 0.0
+    while len(chosen) < min(max_paths, num_taps, len(n)):
+        profile = np.abs(A.conj().T @ residual)
+        profile[chosen] = 0.0
+        i = int(np.argmax(profile))
+        if not chosen:
+            top = profile[i]
+        if profile[i] <= 0.0 or profile[i] < floor * top:
+            break
+        chosen.append(i)
+        residual = y - A[:, chosen] @ np.linalg.lstsq(A[:, chosen], y, rcond=None)[0]
+    if not chosen:
+        return h, 0.0
+    lags = np.sort(chosen)
+    n = np.arange(lags[-1], len(reference))
+    A = reference[n[:, None] - lags[None, :]]
+    g = np.linalg.lstsq(A, received[n], rcond=None)[0]
+    e = received[n] - A @ g
+    h[lags] = g
+    return h, float(np.sum(np.abs(e) ** 2)) / max(len(n) - len(lags), 1)
+
+
 def estimate_taps_cyclic(received, reference, num_taps):
     """Channel taps from a sequence that was sent twice in a row (or with a cyclic prefix): received is one period taken
     after at least num_taps-1 samples of the previous copy. Frequency-domain division, exact for a flat-spectrum reference

@@ -28,6 +28,58 @@ def test_estimation():
     assert np.allclose(chan.apply_channel(ref, h), np.convolve(ref, h)[:160])
 
 
+def test_estimate_taps_sparse():
+    rng = np.random.default_rng(5)
+
+    def noise(n, p):
+        return np.sqrt(p / 2) * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
+
+    h = np.zeros(56, complex)
+    h[[0, 7, 31]] = [1, 0.6j, -0.4]
+    # no noise: the three paths exactly, nothing elsewhere
+    ref = sync.KeyedSequence(192, 1).sequence
+    he, nv = chan.estimate_taps_sparse(np.convolve(ref, h)[:192], ref, 56)
+    assert he.shape == (56,) and set(np.nonzero(he)[0]) == {0, 7, 31}
+    assert np.max(np.abs(he - h)) < 1e-9 and nv < 1e-12
+    # in noise, long reference: lower tap error than the full fit followed by prune_taps, and an unbiased noise power
+    # (the full fit's residual reads low because 56 gains absorb part of the noise)
+    e_sparse, e_prune, nv_sparse, nv_full = [], [], [], []
+    for seed in range(40):
+        ref = sync.KeyedSequence(192, seed + 1).sequence
+        rx = np.convolve(ref, h)[:192] + noise(192, 0.1)
+        hs, n1 = chan.estimate_taps_sparse(rx, ref, 56)
+        hf, n2 = chan.estimate_taps(rx, ref, 56)
+        e_sparse.append(np.sum(np.abs(hs - h) ** 2))
+        e_prune.append(np.sum(np.abs(chan.prune_taps(hf, keep=8, floor=0.3) - h) ** 2))
+        nv_sparse.append(n1)
+        nv_full.append(n2)
+    assert np.mean(e_sparse) < 0.8 * np.mean(e_prune) and np.mean(e_sparse) < 0.004
+    assert 0.085 < np.mean(nv_sparse) < 0.115 and np.mean(nv_full) < 0.075
+    # reference shorter than 2*num_taps: the full fit has fewer equations than taps, the sparse one still works
+    e_sparse, e_full = [], []
+    for seed in range(40):
+        ref = sync.KeyedSequence(96, seed + 1).sequence
+        rx = np.convolve(ref, h)[:96] + noise(96, 0.1)
+        e_sparse.append(np.sum(np.abs(chan.estimate_taps_sparse(rx, ref, 56)[0] - h) ** 2))
+        e_full.append(np.sum(np.abs(chan.estimate_taps(rx, ref, 56)[0] - h) ** 2))
+    assert np.mean(e_sparse) < 0.03 and np.mean(e_full) > 0.3
+    # max_paths and floor bound what is fitted; a single path needs one pass
+    ref = sync.KeyedSequence(192, 3).sequence
+    rx = np.convolve(ref, h)[:192] + noise(192, 0.01)
+    assert set(np.nonzero(chan.estimate_taps_sparse(rx, ref, 56, max_paths=2)[0])[0]) == {0, 7}
+    assert set(np.nonzero(chan.estimate_taps_sparse(rx, ref, 56, floor=0.5)[0])[0]) == {0, 7}
+    assert set(np.nonzero(chan.estimate_taps_sparse(rx, ref, 56, floor=0.9)[0])[0]) == {0}
+    # where it stops: a channel with many comparable taps is fitted worse than by the full fit
+    hd = np.zeros(56, complex)
+    hd[:12] = 0.8 ** np.arange(12)
+    rx = np.convolve(ref, hd)[:192] + noise(192, 0.01)
+    assert np.sum(np.abs(chan.estimate_taps_sparse(rx, ref, 56)[0] - hd) ** 2) > \
+        5 * np.sum(np.abs(chan.estimate_taps(rx, ref, 56)[0] - hd) ** 2)
+    # nothing received: zero taps, zero noise power
+    hz, nz = chan.estimate_taps_sparse(np.zeros(192), ref, 56)
+    assert not hz.any() and nz == 0.0
+
+
 def test_equalisers():
     h = np.array([1, 0.5j, 0, -0.3, 0.2])
     s = kmap(rbits(4000), "qpsk")
