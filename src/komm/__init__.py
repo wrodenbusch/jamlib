@@ -141,6 +141,8 @@ from . import coding, equalization, impairments, interference, measurement, pipe
 from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk, PulseTracker
+from .interference import ListenBeforeTalk
+from .interference import BurstAccess
 from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import KeyedSequence, PilotCarrierTracker
 from .synchronization import FrameSync, KeyedSequence
@@ -178,6 +180,7 @@ __all__ = [
     "ListenBeforeTalk",
     "PilotCarrierTracker",
     "PulseTracker",
+    "BurstAccess",
     "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",

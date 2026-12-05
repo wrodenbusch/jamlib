@@ -124,6 +124,51 @@ class ListenBeforeTalk:
         self._draw()
 
 
+class BurstAccess:
+    """Polite access in bounded runs. Call step(heard) once per block with what your transmitter's antenna heard in
+    the previous block (None counts as idle; it must not contain your own emission); True means this block is yours.
+    A run lasts at most max_run blocks and is followed by at least gap silent blocks. A run never starts in the
+    block after a busy one (busy as in energy_detect), and each busy block heard while waiting redraws a further
+    wait of 0..window-1 idle blocks. A run that hears someone else within its first abort_within blocks (both sides
+    started together) is given up: the gap is kept and the restart waits another 1..window+1 blocks, so two users of
+    this rule with different seeds do not stay in step; abort_within=0 turns that off. A granted block counts as
+    emitted whether or not you use it. Costs one power measurement per block; the aborted run's blocks are lost.
+    run is the number of blocks granted so far in the current run, aborted the number of runs given up."""
+
+    def __init__(self, max_run, gap, noise_power, factor=1.5, window=4, abort_within=2, seed=0):
+        self.max_run, self.gap = int(max_run), int(gap)
+        self.np_, self.factor = noise_power, factor
+        self.window, self.abort_within = int(window), int(abort_within)
+        self.r = np.random.default_rng([int(seed) % (2 ** 63), 43])
+        self.run = 0
+        self.aborted = 0
+        self._owed = 0
+        self._wait = int(self.r.integers(0, self.window))
+
+    def step(self, heard):
+        busy = heard is not None and energy_detect(heard, self.np_, self.factor)[0]
+        if busy and 0 < self.run <= self.abort_within:
+            self.run = 0
+            self.aborted += 1
+            self._owed = self.gap
+            self._wait = 1 + int(self.r.integers(0, self.window + 1))
+        if self._owed:
+            self._owed -= 1
+            return False
+        if self.run == 0:
+            if busy:
+                self._wait = int(self.r.integers(0, self.window))
+                return False
+            if self._wait:
+                self._wait -= 1
+                return False
+        self.run += 1
+        if self.run >= self.max_run:
+            self.run = 0
+            self._owed = self.gap
+        return True
+
+
 def pulse_train(power, min_period, max_period):
     """Find a periodic pulse train in a power trace (one value per sample or per window, e.g. |x|^2 over several
     blocks). Returns (period, phase, duty, strength): the period in trace samples with the strongest
