@@ -67,3 +67,45 @@ def test_tracking():
     T2 = chan.ChannelTracker(alpha=0.5, align=True)
     T2.update(np.array([1.0 + 0j, 0.5]))
     assert np.allclose(T2.update(np.array([1.0 + 0j, 0.5]) * np.exp(1j * 1.0)), [1.0, 0.5])
+
+
+def test_window_taps():
+    # exact cases: the window wraps around the end, and does not when told not to
+    h = np.zeros(16, complex)
+    h[[14, 15, 0, 1]] = [0.6, 1, 1j, -0.5]
+    h[7] = 0.9
+    w, start = chan.window_taps(h, 4)
+    assert start == 14 and set(np.nonzero(w)[0]) == {14, 15, 0, 1} and np.allclose(w[[14, 15, 0, 1]], h[[14, 15, 0, 1]])
+    assert h[7] == 0.9                                     # the input is left alone
+    w, start = chan.window_taps(h, 4, circular=False)
+    assert start == 12 and set(np.nonzero(w)[0]) == {14, 15}
+    w, start = chan.window_taps(h, 1)
+    assert start == 0 and np.count_nonzero(w) == 1
+    w, start = chan.window_taps(h, 16)
+    assert start == 0 and np.array_equal(w, h)
+    w, start = chan.window_taps(h, 40)
+    assert start == 0 and np.array_equal(w, h)
+    # a 33-tap channel estimated on 128 carriers at 5 dB with the timing up to 32 samples late: the window follows
+    # the taps wherever they land and leaves about 33/128 of the estimation noise (-5.9 dB)
+    rng = np.random.default_rng(11)
+    n, width, nv = 128, 33, 10 ** -0.5
+    err = {"raw": 0.0, "first": 0.0, "strongest": 0.0, "window": 0.0}
+    for late in range(0, 33, 2):
+        g = np.zeros(n, complex)
+        g[:width] = (rng.normal(size=width) + 1j * rng.normal(size=width)) * np.exp(-np.arange(width) / 10)
+        g = np.roll(g / np.linalg.norm(g), -late)
+        H = np.fft.fft(g)
+        est = np.fft.ifft(H + cn(n, nv))
+        w, start = chan.window_taps(est, width)
+        assert np.count_nonzero(w) == width
+        for name, v in (("raw", est), ("first", np.where(np.arange(n) < width, est, 0)),
+                        ("strongest", chan.prune_taps(est, keep=width)), ("window", w)):
+            err[name] += float(np.mean(np.abs(np.fft.fft(v) - H) ** 2))
+    assert err["window"] < 0.35 * err["raw"], err           # close to 33/128 = 0.26
+    assert err["window"] < 0.7 * err["strongest"], err
+    assert err["window"] < 0.2 * err["first"], err          # a fixed window loses the taps that wrapped
+    # noise-free and on time, it is the plain truncation
+    g = np.zeros(n, complex)
+    g[:width] = np.exp(-np.arange(width) / 6)
+    w, start = chan.window_taps(g, width)
+    assert start == 0 and np.array_equal(w, g)

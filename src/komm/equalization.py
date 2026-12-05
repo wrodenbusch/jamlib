@@ -106,6 +106,34 @@ def prune_taps(h, keep=None, floor=0.0):
     return h
 
 
+def window_taps(h, width, circular=True):
+    """Zero every tap outside the `width` consecutive ones that together hold the most energy. With circular=True the
+    window may run past the end of h and continue at index 0, as the taps of a frequency-domain estimate do when the
+    frame timing sits on a later path and the earlier paths alias to the top of the vector. Returns (h_windowed, start):
+    a copy of h with the other taps zeroed, and the index of the window's first tap (taps start .. start+width-1,
+    modulo len(h) when circular). Of an estimate with independent noise on every tap, it leaves the fraction
+    width/len(h) of the noise, whatever the timing was. Cost: one cumulative sum. Limits: paths further apart than
+    width are cut off; the window is placed by energy, so once the noise collected in width taps is comparable to the
+    channel's energy (or a strong interferer shapes the estimate) the position is unreliable; all noise inside the
+    window stays, so a channel of a few isolated paths keeps more noise than with prune_taps."""
+    h = np.asarray(h, np.complex128)
+    n = len(h)
+    if width >= n:
+        return h.copy(), 0
+    p = np.abs(h) ** 2
+    if circular:
+        c = np.concatenate([[0.0], np.cumsum(np.concatenate([p, p[:width - 1]]))])
+        start = int(np.argmax(c[width:width + n] - c[:n]))
+        keep = (start + np.arange(width)) % n
+    else:
+        c = np.concatenate([[0.0], np.cumsum(p)])
+        start = int(np.argmax(c[width:] - c[:n - width + 1]))
+        keep = start + np.arange(width)
+    out = np.zeros(n, np.complex128)
+    out[keep] = h[keep]
+    return out, start
+
+
 def mmse_fde(Y, H, noise_power):
     """Per-carrier MMSE equaliser: returns (X_hat, noise_var_per_carrier) with X_hat unbiased, for Y = H X + noise
     and unit-power X. Carriers in a deep fade come back with a large noise variance."""
