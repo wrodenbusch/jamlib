@@ -139,3 +139,32 @@ def test_timing_search_finds_sub_sample_offset():
     # a coarser grid over a wider span
     offset, _ = sync.timing_search(sync.fractional_delay(x, 1.75), pre, positions, span=2.0, step=0.25)
     assert abs(offset - 1.75) < 1e-9
+
+
+def test_detect_cfo_finds_a_weak_frame_at_unknown_carrier_offset():
+    rng = np.random.default_rng(11)
+    pre = sync.KeyedSequence(96, 77).sequence.astype(np.complex128)
+
+    def block(amp, f, noise=0.5):
+        k = int(rng.integers(0, 97))
+        data = np.exp(1j * (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, 712)))
+        x = noise * (rng.standard_normal(1000) + 1j * rng.standard_normal(1000))
+        x[k:k + 904] += amp * np.concatenate([pre, data, pre]) * np.exp(2j * np.pi * (f * np.arange(904) + rng.random()))
+        return x, k
+
+    # noiseless: exact position, offset to the nearest grid point, with one copy or two
+    x, k = block(1.0, 0.005, noise=0.0)
+    for offsets in (0, [0, 808]):
+        idx, f, metric = sync.detect_cfo(x, pre, 0.006, 25, offsets, max_index=96)
+        assert idx == k and abs(f - 0.005) <= 0.00026 and metric > 5
+    # weak frame (-8 dB per sample) at 0.005 cycles/sample: the offset-blind detector mostly misses it
+    n, joint, blind = 60, 0, 0
+    for _ in range(n):
+        x, k = block(0.28, 0.005)
+        joint += sync.detect_cfo(x, pre, 0.006, 25, [0, 808], max_index=96)[0] == k
+        blind += sync.detect(x[:192], pre)[0] == k
+    assert joint >= 54 and blind <= 40
+    # noise alone scores well below a frame; an x too short for the copies returns no index
+    quiet = 0.5 * (rng.standard_normal(1000) + 1j * rng.standard_normal(1000))
+    assert sync.detect_cfo(quiet, pre, 0.006, 25, [0, 808], max_index=96)[2] < 2.5
+    assert sync.detect_cfo(x[:900], pre, 0.006, 25, [0, 808]) == (None, 0.0, 0.0)

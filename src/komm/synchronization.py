@@ -72,6 +72,38 @@ def detect_segmented(x, reference, num_segments=4):
     return k, float(tot[k] / max(np.median(tot), 1e-12))
 
 
+def detect_cfo(x, reference, fmax, num_steps=33, offsets=0, max_index=None):
+    """Find a known sequence in x when the carrier offset is unknown: a joint search over start position and offset.
+    For each of num_steps offsets evenly spaced in +-fmax cycles/sample, x is correlated with the reference rotated
+    by that offset (coherently over the whole reference, so no sensitivity is given up, unlike detect_segmented).
+    If the same sequence was sent more than once, `offsets` lists where the copies start relative to the first
+    (e.g. [0, 800]): the correlation magnitudes of the copies are added, which needs no knowledge of the phase
+    between them. Returns (index, offset, metric): start of the first copy (searched over 0..max_index, default
+    all positions that fit), the grid offset in cycles/sample that matched best, and the peak divided by the median
+    over all searched cells. Pure noise gives a metric of 2 to 3 with one copy and less with more; the more cells
+    searched, the higher the largest noise cell. The grid spacing should not exceed about 0.5/len(reference) or
+    a signal between two grid points is weakened; the returned offset is only as fine as the grid. Cost: num_steps
+    correlations (see correlate)."""
+    x = np.asarray(x, np.complex128)
+    reference = np.asarray(reference, np.complex128)
+    offsets = np.atleast_1d(offsets).astype(int)
+    L = len(reference)
+    K = len(x) - L - int(offsets.max()) + 1
+    if max_index is not None:
+        K = min(K, int(max_index) + 1)
+    if K <= 0:
+        return None, 0.0, 0.0
+    freqs = np.linspace(-fmax, fmax, int(num_steps))
+    n = np.arange(L)
+    tot = np.zeros((len(freqs), K))
+    for i, f in enumerate(freqs):
+        c = np.abs(correlate(x, reference * np.exp(2j * np.pi * f * n)))
+        for o in offsets:
+            tot[i] += c[o:o + K]
+    i, k = np.unravel_index(int(np.argmax(tot)), tot.shape)
+    return int(k), float(freqs[i]), float(tot[i, k] / max(np.median(tot), 1e-12))
+
+
 def cfo_from_repeats(x, period, num_repeats=2):
     """Carrier offset from a signal that repeats itself every `period` samples (x holds num_repeats repeats starting at
     x[0]): the phase of sum x[n+period] conj(x[n]). Returns cycles/sample, unambiguous within +-0.5/period.
