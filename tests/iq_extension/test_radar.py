@@ -109,3 +109,73 @@ def test_mirror_ratio():
     keep = np.where(m > 3, power, 0.0)[3:-2, 30:]
     i, j = np.unravel_index(int(np.argmax(keep)), keep.shape)
     assert j + 30 == d0 and abs(i + 3 - row) <= 1
+
+
+def _streamed_scene(nblk=24, gap=80, d0=187, fd=730.0):
+    """Continuous QPSK emission with a silent gap in every 1000-sample block; one moving echo of amplitude 0.06,
+    leakage and two static reflectors, another emitter at 0.35 and noise of power 0.5."""
+    r = np.random.default_rng(77)
+    B, fs = 1000, 1e6
+    x = np.exp(2j * np.pi * r.integers(0, 4, B * nblk) / 4)
+    x.reshape(nblk, B)[:, B - gap:] = 0
+    y = radar.synth_echo(x, d0, fd, 0.06, fs) + radar.synth_echo(x, 3, 0, 0.8, fs)
+    y += radar.synth_echo(x, 95, 0, 0.3, fs) + radar.synth_echo(x, 240, 0, 0.2, fs)
+    y += 0.35 * np.exp(2j * np.pi * r.integers(0, 4, B * nblk) / 4)
+    y += np.sqrt(0.25) * (r.standard_normal(B * nblk) + 1j * r.standard_normal(B * nblk))
+    return x, y, B, fs
+
+
+def test_streamed_range_doppler_matches_one_shot():
+    x, y, B, fs = _streamed_scene(nblk=8)
+    D, F, L = np.arange(30, 341), np.arange(-1500, 1500.5, 25.0) / fs, 40
+    srd = radar.StreamedRangeDoppler(D, F, L)
+    # the two streams arrive in uneven pieces, the heard one a block late
+    cuts = [0, 1000, 1017, 2500, 2501, 4000, 6040, 8000]
+    total = 0
+    for a, b in zip(cuts[:-1], cuts[1:]):
+        total += srd.push(emitted=x[a:b])
+        total += srd.push(heard=y[max(a - B, 0):max(b - B, 0)])
+    total += srd.push(heard=y[len(y) - B:])
+    nchunk = (len(x) - 340 - L) // L + 1
+    assert total == nchunk == srd.chunks
+    prof = np.array([radar.matched_filter(y[c * L:c * L + L + 341], x[c * L:c * L + L], 340)[30:] for c in range(nchunk)])
+    ref = radar.doppler_scan(prof, L * np.arange(nchunk), F)
+    assert np.allclose(srd.power(), ref, rtol=1e-9, atol=1e-9 * ref.max())
+    raw = radar.StreamedRangeDoppler(D, F, L, remove_static=False)
+    raw.push(x, y)
+    assert np.allclose(raw.power(), radar.doppler_scan(prof, L * np.arange(nchunk), F, remove_static=False),
+                       rtol=1e-9, atol=1e-9 * ref.max())
+    # only the unprocessed tail is kept (emitted samples wait for their longest delay to be heard)
+    assert len(srd._emitted) <= 340 + L and len(srd._heard) <= 340 + L
+    assert srd.push() == 0
+
+
+def test_streamed_range_doppler_finds_target_and_removes_static():
+    x, y, B, fs = _streamed_scene()
+    D, F = np.arange(30, 341), np.arange(-1500, 1500.5, 10.0) / fs
+    line = {}
+    for mode in (True, "energy"):
+        srd = radar.StreamedRangeDoppler(D, F, 40, remove_static=mode)
+        for t in range(len(x) // B):
+            srd.push(x[t * B:(t + 1) * B], y[t * B:(t + 1) * B])
+        pw = srd.power()
+        k, j, _, ratio = radar.peak(pw)
+        assert abs(D[0] + j - 187) < 0.6 and abs(F[int(round(k))] * fs - 730.0) < 25 and ratio > 40
+        # what the static reflector at delay 95 leaves at the Doppler of the gap's repetition (1 kHz)
+        line[mode] = max(pw[np.argmin(np.abs(F * fs - f)), 95 - 30] for f in (-1000.0, 1000.0)) / np.median(pw)
+    assert line[True] > 8 and line["energy"] < 4 and line[True] > 4 * line["energy"]
+    # the static reflectors are gone at speed zero, and present without removal
+    k0 = int(np.argmin(np.abs(F)))
+    raw = radar.StreamedRangeDoppler(D, F, 40, remove_static=False)
+    raw.push(x, y)
+    assert raw.power()[k0, 95 - 30] > 1e3 * pw[k0, 95 - 30]
+
+
+def test_streamed_range_doppler_rejects_bad_arguments():
+    import pytest
+    with pytest.raises(ValueError):
+        radar.StreamedRangeDoppler([-1, 2], [0.0], 40)
+    with pytest.raises(ValueError):
+        radar.StreamedRangeDoppler([1, 2], [0.0], 0)
+    with pytest.raises(ValueError):
+        radar.StreamedRangeDoppler([1, 2], [0.0], 40, remove_static="median")
