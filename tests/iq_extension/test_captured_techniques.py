@@ -465,3 +465,34 @@ def test_pulse_tracker_min_width_zero_keeps_every_run():
     for b in range(0, len(p), 1000):
         tr.update(p[b:b + 1000], b)
     assert len(tr.starts) == len(starts) + 1
+def test_detect_repeats_finds_unknown_repeated_sequence_at_any_offset():
+    from komm import synchronization as sync
+    rng = np.random.default_rng(11)
+    period, reps, start = 125, 8, 700
+    base = np.exp(2j * np.pi * rng.random(period))
+    errors = []
+    for cfo in (-0.003, 0.0, 0.0031):
+        x = np.zeros(4000, complex)
+        x[start:start + period * reps] = np.tile(base, reps)
+        x[start + period * reps:] = np.exp(2j * np.pi * rng.random(4000 - start - period * reps))
+        clean = x * np.exp(2j * np.pi * cfo * np.arange(4000) + 1j)
+        k, m, f = sync.detect_repeats(clean[600:], period, reps)
+        assert k == start - 600 and m > 0.99 and abs(f - cfo) < 1e-9
+        noisy = 0.8 * clean + np.sqrt(0.5) * (rng.standard_normal(4000) + 1j * rng.standard_normal(4000))
+        k, m, f = sync.detect_repeats(noisy, period, reps, threshold=0.05)
+        assert k is not None and abs(k - start) < 60 and abs(f - cfo) < 2e-4
+        assert 0.05 < m < 0.4  # about (S/(S+N))^2 = 0.15 at S = 0.64
+        errors.append(k - start)
+        # the coarse index plus a search with the known sequence gives the exact start
+        seg = sync.derotate(noisy[k - 60:k + 60 + period * reps], f)
+        j, _ = sync.detect(seg, np.tile(base, reps))
+        assert k - 60 + j == start
+
+
+def test_detect_repeats_rejects_noise_and_short_input():
+    from komm import synchronization as sync
+    rng = np.random.default_rng(12)
+    noise = rng.standard_normal(6000) + 1j * rng.standard_normal(6000)
+    k, m, _ = sync.detect_repeats(noise, 125, 8, threshold=0.03)
+    assert k is None and m < 0.03
+    assert sync.detect_repeats(noise[:500], 125, 8) == (None, 0.0, 0.0)

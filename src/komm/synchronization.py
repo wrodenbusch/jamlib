@@ -172,6 +172,29 @@ def cfo_from_repeats(x, period, num_repeats=2):
     return float(np.angle(np.sum(x[period:] * np.conj(x[:-period]))) / (2 * np.pi * period))
 
 
+def detect_repeats(x, period, num_repeats, threshold=0.0):
+    """Find a stretch of x that repeats itself every `period` samples for num_repeats periods (num_repeats >= 2), without
+    knowing what is repeated: each sample is compared with the one `period` later, so a carrier offset only turns the
+    sum by a fixed angle instead of weakening it. Returns (index, metric, cfo): the start of the best stretch, its
+    metric |sum x[n+period] conj(x[n])|^2 / (energy of the earlier part * energy of the later part) in 0..1 (about
+    (S/(S+N))^2 on a repeated signal, about 1/((num_repeats-1)*period) on noise), and the carrier offset there in
+    cycles/sample, unambiguous within +-0.5/period. index is None if metric < threshold. The metric is a triangle
+    (num_repeats-1)*period samples wide on either side of the true start, so in noise the index is coarse: its error
+    grows as the SNR falls (rms about 7 samples for 8 repeats of 125 at -2 dB) and it says nothing about which
+    sequence was repeated. Cost: two running sums, linear in len(x)."""
+    x = np.asarray(x, np.complex128)
+    w = (num_repeats - 1) * period
+    if num_repeats < 2 or len(x) < w + period:
+        return None, 0.0, 0.0
+    c = np.concatenate([[0.0], np.cumsum(x[period:] * np.conj(x[:-period]))])
+    e = np.concatenate([[0.0], np.cumsum(np.abs(x) ** 2)])
+    k = np.arange(len(x) - w - period + 1)
+    p = c[k + w] - c[k]
+    m = np.abs(p) ** 2 / np.maximum((e[k + w] - e[k]) * (e[k + w + period] - e[k + period]), 1e-12)
+    i = int(np.argmax(m))
+    return (i if m[i] >= threshold else None), float(m[i]), float(np.angle(p[i]) / (2 * np.pi * period))
+
+
 def cfo_from_pair(a, b, spacing):
     """Carrier offset from two receptions of the same transmitted piece, `spacing` samples apart (a earlier):
     the phase of sum b conj(a) over 2*pi*spacing. Returns cycles/sample, unambiguous within +-0.5/spacing; a wide

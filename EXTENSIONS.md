@@ -22,6 +22,7 @@ jamming or deception are never merged.
 | Entrant known by letter only (blind review) | 1 | `FrameSync` (series shake_jammer_tactical round 2, entrant A) |
 | Entrant B, series shake_radar_duel (side not disclosed to the reviewer) | 1 | `radar.doppler_scan` (1 technique) |
 | Both entrants | 4 | `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler`, `PulseTracker` (3 techniques) |
+| Entrant B, series shake_satellite (lettered; side not known to the reviewer) | 1 | `detect_repeats` (1 technique) |
 
 The reviewer that made these decisions is a Claude model, the same family as one entrant. Decisions are therefore
 backed by tests in `tests/iq_extension/` and by the measurements cited below.
@@ -42,6 +43,7 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | Carrier offset by grid search over two short pilots jointly, afresh in every block | B, series shake_drone_highspeed round 2 | Delivered 0 of 40 matches and 0 of 2 alone: 48 pilot samples spanning 88 leave a frequency error of several hundred hertz (reviewer's calculation, not measured) | rejected | `cfo_search` with a reference that has zeros in the gap already does this; it did not help |
 | Block timing from the product of two pilot correlations | B, series shake_drone_highspeed round 2 | No isolated measurement; the entry never delivered | rejected | Did not help; `detect_segmented` already combines pilot parts without needing their relative phase |
 | Noise level from what the pilot fit leaves unexplained | A, series shake_drone_highspeed round 2 | No isolated measurement | rejected | `measurement.evm_snr` already does this |
+| Finding a repeated marker by comparing the signal with itself one period later, which works at any carrier offset and needs no reference | Entrant B, series shake_satellite round 1 | B delivered in 22 of 40 matches against 0 for an entry that searched with a short known marker. B's own use trusted the coarse start to +-8 samples and failed to lock in about a quarter of bench trials; a copy using this block followed by `detect` over +-80 samples locked 200 of 200 on the bench and delivered 4 of 4 referee layouts where the original delivered 2 of 4 | merged, with the coarse timing stated in the docstring | `komm.synchronization.detect_repeats` |
 | Equalise before quantising at the antenna | GPT-side, stages 2 and 4 | Faster under mutual interference (inferred, not isolated) | rejected as a block | A composition of `equalization.mmse_fir` and the quantisers; nothing new to add |
 | Antenna-side decoding of a signal that needs no key | Claude-side, stage 2 | Stage 2 rounds won 40-0 | rejected as a block | A system design, not a reusable block; its reusable part is the chunking above |
 | Convergence-gated streaming decoder | Claude-side, stage 4 round 8 | Compute saving only; the round result was within noise | held | Needs a measurement separate from the compute-limit artefact of that round |
