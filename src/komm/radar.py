@@ -73,6 +73,23 @@ def mirror_ratio(power):
     opposite speeds and the same range hide each other. Returns an array like power. Cost: negligible."""
     p = np.asarray(power, np.float64)
     return p / (np.roll(p[::-1], 1, axis=0) + 1e-300)
+def doppler_scan(profiles, times, freqs, remove_static=True):
+    """Doppler spectrum of range profiles taken at arbitrary instants (a staggered or jittered repetition interval).
+    profiles: (npulse, nrange), one matched_filter output per pulse; times: the instant of each pulse; freqs: the
+    Doppler shifts to try, in the reciprocal unit of times (seconds and Hz, or samples and cycles/sample).
+    Returns power[i, d] = |sum_m profiles[m, d] exp(-2j pi freqs[i] times[m])|^2, shape (len(freqs), nrange).
+    remove_static subtracts the average profile first, as in range_doppler. With evenly spaced pulses a line
+    repeats at full height every repetition rate; with uneven spacing the copy k repetition rates away is weakened
+    to |mean_m exp(2j pi k jitter_m / interval)|^2 of the true line (jitter_m = how far pulse m is from an even
+    grid), and a noise-like floor of about 1/npulse of the line spreads over all other frequencies. A line is
+    about 1/(times[-1] - times[0]) wide, so freqs must be at least that dense to find it. No window is applied.
+    Cost: len(freqs) * npulse * nrange complex multiply-adds (no FFT): about 13 M for 520 x 96 x 262."""
+    M = np.asarray(profiles, np.complex128)
+    if remove_static:
+        M = M - M.mean(0)
+    t = np.asarray(times, np.float64).ravel()
+    f = np.asarray(freqs, np.float64).ravel()
+    return np.abs(np.exp(-2j * np.pi * f[:, None] * t[None, :]) @ M) ** 2
 
 
 def cfar(power, guard=2, train=8, factor=12.0):

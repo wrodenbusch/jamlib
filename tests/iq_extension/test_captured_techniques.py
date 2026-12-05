@@ -4,6 +4,7 @@ import numpy as np
 import komm
 from komm import coding, equalization, interference, pipe
 from komm import synchronization as sync
+from komm import coding, equalization, interference, pipe, radar
 
 
 def test_successive_refinement_matches_single_quantizer():
@@ -342,3 +343,30 @@ def test_cfo_resolve_coarse_fine():
         e_res.append(abs(sync.cfo_resolve(fine, coarse, 1000) - f))
     assert np.median(e_res) < 3e-5 and np.median(e_res) < 0.25 * np.median(e_coarse)
     assert np.mean(np.array(e_res) < 1e-4) > 0.9
+def test_doppler_scan_tells_folded_speeds_apart_when_pulses_are_jittered():
+    rng = np.random.default_rng(11)
+    fs, pri, npulse, d0, fd = 1e6, 1000, 96, 17, 700.0
+    freqs = np.arange(-1200.0, 1200.1, 5.0)
+    i_true, i_fold = int(np.argmin(np.abs(freqs - fd))), int(np.argmin(np.abs(freqs - (fd - 1000.0))))
+    for jitter in (550, 0):
+        starts = np.arange(npulse) * pri + (rng.integers(0, jitter + 1, npulse) if jitter else 0)
+        t = starts / fs
+        prof = (rng.standard_normal((npulse, 40)) + 1j * rng.standard_normal((npulse, 40))) / np.sqrt(2)
+        prof[:, d0] += 3.0 * np.exp(2j * np.pi * fd * t)
+        prof[:, 5] += 40.0                                    # leakage / static reflector
+        P = radar.doppler_scan(prof, t, freqs)
+        assert P.shape == (len(freqs), 40)
+        assert int(np.argmax(P.max(0))) == d0                 # static column removed, target column wins
+        assert P[:, 5].max() < 0.01 * radar.doppler_scan(prof, t, freqs, remove_static=False)[:, 5].max()
+        if jitter:
+            k, d = np.unravel_index(int(np.argmax(P)), P.shape)
+            assert (k, d) == (i_true, d0)
+            # the copy one repetition rate away: |sinc(0.55)|^2 = 0.33 of the true line for jitter uniform on 0..550
+            assert 0.15 < P[i_fold, d0] / P[i_true, d0] < 0.55
+        else:
+            assert abs(P[i_fold, d0] / P[i_true, d0] - 1) < 1e-6   # evenly spaced: indistinguishable
+    # on evenly spaced pulses and FFT bin frequencies it is range_doppler without a window
+    n = 32
+    prof = rng.standard_normal((n, 6)) + 1j * rng.standard_normal((n, 6))
+    P = radar.doppler_scan(prof, np.arange(n) * pri / fs, np.arange(n) * fs / (n * pri))
+    assert np.allclose(P, radar.range_doppler(prof, fft_size=n, window=False))
