@@ -3,8 +3,10 @@
 Base: komm v0.37.0 (GPL-3.0-only). Branch `iq-extension`. See `NOTICE-IQ-EXTENSION.md`.
 
 Every addition is one row. **Origin** is either *toolkit* (written by the referee for the entrant toolkit of the IQ
-gym competition simulator) or an entrant in a competition series (*Claude-side* = Claude Fable 5.2, *GPT-side* =
-GPT-6 Astra), with stage and round. **Evidence** is what was measured, not what the entrant claimed. Blocks for
+gym competition simulator) or an entrant in a competition series (*Claude-side* = Claude Fable 5.2 in stages 1-4 and
+Claude Haiku 5.5 in the `shake_*` series; *GPT-side* = GPT-6 Astra in stages 1-4 and GPT-6 Luna in the `shake_*`
+series), with stage or series and round. Series reviewers see entrants only as letters (A, B, shuffled per round);
+the rows below keep the letter the reviewer used, and the table "Who the letters were" gives the side. **Evidence** is what was measured, not what the entrant claimed. Blocks for
 jamming or deception are never merged.
 
 ## Counts by origin
@@ -12,21 +14,10 @@ jamming or deception are never merged.
 | Origin | Blocks | Notes |
 |---|---|---|
 | Toolkit (referee) | 96 | plus the implementation of `CyclicRedundancyCheck`, a stub upstream |
-| Series entrant by letter (side not known to the reviewer) | 1 | `PilotCarrierTracker`, entrant A of series shake_drone_highspeed round 2 |
-| Claude-side entrant only | 5 | `cross_copy_prior`, `soft_bpsk`, `cancel_echoes`, `find_gap`, `gap_depth` (2 techniques) |
-| GPT-side entrant only | 2 | `noise_shaping_filter`, `shaped_quantize` (1 technique), and the credit for fresh-parity tails |
-| Entrant B (side not known to the reviewer), series shake_mixed | 1 | `cfo_resolve` |
-| Both entrants | 3 | `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler` (2 techniques) |
-| Blind-labelled entrant (series runs; letter per round) | 3 | `fractional_delay`, `timing_search` (1 technique); `detect_cfo` (1 technique) |
-| Entrant A of series shake_factory_floor (letter only; the reviewer is not told which model) | 1 | `estimate_taps_masked` (1 technique) |
-| Entrant known by letter only (blind review) | 1 | `FrameSync` (series shake_jammer_tactical round 2, entrant A) |
-| Entrant B, series shake_radar_duel (side not disclosed to the reviewer) | 1 | `radar.doppler_scan` (1 technique) |
-| Both entrants | 4 | `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler`, `PulseTracker` (3 techniques) |
-| Entrant B, series shake_satellite (lettered; side not known to the reviewer) | 1 | `detect_repeats` (1 technique) |
-| Entrant A of series shake_sensor_near_far (blind letter, model not known to the reviewer) | 1 | `BurstAccess` |
-| Entrant B of series shake_sensor_near_far (blind letter, model not known to the reviewer) | 1 | `CarrierOffsetPool` |
-| Entrant A, series shake_shortwave_hf (letter-blinded; the reviewer does not know which model) | 1 | `RepeatDetector` (1 technique) |
-| Entrant known by letter only (blind series) | 1 | `pilot_phase_line` (1 technique) |
+| Claude-side entrant only | 15 | Stage 4 (Fable 5.2): `cross_copy_prior`, `soft_bpsk`, `cancel_echoes`, `find_gap`, `gap_depth` (2 techniques). `shake_*` series (Haiku 5.5): `fractional_delay`, `timing_search`, `detect_cfo`, `PilotCarrierTracker`, `estimate_taps_masked`, `radar.remove_periodic`, `detect_repeats`, `BurstAccess`, `CarrierOffsetPool`, `pilot_phase_line` (9 techniques) |
+| GPT-side entrant only | 5 | Stage 4 (Astra): `noise_shaping_filter`, `shaped_quantize` (1 technique), and the credit for fresh-parity tails. `shake_*` series (Luna): `cfo_resolve`, `radar.mirror_ratio`, `radar.doppler_scan` (3 techniques) |
+| Both entrants | 5 | Stage 4: `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler` (2 techniques). `shake_*` series: `PulseTracker` (both independently in round 1; `min_width` from the Claude side in round 2), `FrameSync` (Claude side, shake_jammer_tactical round 2; multi-frame timing with forgetting and a contrast figure from the GPT side, shake_shortwave_hf round 2, first merged as `RepeatDetector` and folded in) |
+| Total | 121 | 106 at version 0.37.0+iq.1, 121 at 0.37.0+iq.2: 15 from the fourteen `shake_*` series (16 merges, one folded into another) |
 
 The reviewer that made these decisions is a Claude model, the same family as one entrant. Decisions are therefore
 backed by tests in `tests/iq_extension/` and by the measurements cited below.
@@ -74,18 +65,39 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | Minimum pulse duration in the pulse-train tracker: a run of high power counts as a pulse only once it has lasted `min_width` samples | Entrant B, series shake_radar_shared round 2 | B traced its round-1 penalty (60.6 points) to one stray short detection spoiling the period fit; with a 60-sample rule in its own tracker it paid 0 in 40 matches. Unit tests: four 12-sample bursts leave the plain tracker without a fit, the same trace with `min_width=60` gives the period to within 1 sample and identical results for any block size. Referee replay of A's link with the rule against B: 2 of 4 delivered against 1 of 4 without, zero penalty either way, so no measured gain in A's hands (A paid 0.01 points in 40 matches without it) | merged, as a parameter | `komm.interference.PulseTracker(min_width=...)`; default 0 keeps the old behaviour. Short runs no longer stretch the remembered pulse width either |
 | Bounded-run channel access: runs of limited length, mandatory gaps, no start after a busy block, and a run that hears someone else in its first blocks is given up and restarted after a random wait | Entrant A, series shake_sensor_near_far round 1 | Round: A 0 etiquette-violation blocks in 40 matches and first in 9 of 9 matches where both delivered; B's hand-rolled scheduler 24 violation blocks. Reviewer: A rebuilt on the block against B, 4 referee matches, 15-6, 0 violation blocks (A's own code on the same layouts: 15-6). Unit test: two users starting in the same block overlap for ever without the abort and on under 5% of blocks with it. The abort itself was never exercised against B, which always yields | merged | `komm.interference.BurstAccess` |
 | Carrier offset pooled over all bursts of a link instead of estimated afresh in each | Entrant B, series shake_sensor_near_far round 2 (B averaged the per-block estimates; the block adds the complex correlation sums, which is the same idea without the bias from empty bursts or wrapping) | Reviewer, 4 referee matches each against a silent neighbour on the same layouts: B as entered delivers at median block 57, B with a fresh estimate per block at 94, B rebuilt on the block at 57 (3 of 4 delivered in all three). Unit test at -3 dB with a 64-sample repeat: error under 1/2.5 of a single burst's with half the bursts empty, where a plain mean is 4 times worse than the pool. Not measured against an opponent | merged | `komm.synchronization.CarrierOffsetPool` |
-| Timing from many weak frames: sum the preamble correlation magnitudes of successive frames over a small lag window, then lock the lag | Entrant A, series shake_shortwave_hf round 2 | Round evidence is weak and confounded: nobody delivered in 40 matches; A's undecoded bit guesses rose from 0.49-0.51 (round 1, its notes) to a median of 0.55, max 0.66 (round 2 results), together with a soft-bit scaling fix and fade gating. Isolated by the reviewer on synthetic frames at this scenario's level (192-symbol preamble, mean signal power 0.01 against noise 0.5, Rayleigh gain per frame, 46 lags): the strongest lag of a single frame is right 39% of the time, the sum over 32 frames 20 times out of 20 (unit test) | merged, generalised | `komm.synchronization.RepeatDetector`. The entry kept an inline score array and locked once after 24 blocks; the block adds a contrast figure for deciding when to lock and optional forgetting |
+| Timing from many weak frames: sum the preamble correlation magnitudes of successive frames over a small lag window, then lock the lag | Entrant A, series shake_shortwave_hf round 2 | Round evidence is weak and confounded: nobody delivered in 40 matches; A's undecoded bit guesses rose from 0.49-0.51 (round 1, its notes) to a median of 0.55, max 0.66 (round 2 results), together with a soft-bit scaling fix and fade gating. Isolated by the reviewer on synthetic frames at this scenario's level (192-symbol preamble, mean signal power 0.01 against noise 0.5, Rayleigh gain per frame, 46 lags): the strongest lag of a single frame is right 39% of the time, the sum over 32 frames 20 times out of 20 (unit test) | merged, then folded into `komm.synchronization.FrameSync` when the series branches were consolidated | First merged as `RepeatDetector`; `FrameSync` (captured from another series the same week) already kept per-lag totals over frames, so it took over the two things this added: `forget=` and `contrast()`. The entry kept an inline score array and locked once after 24 blocks |
 | Complement-coded frame header: each header bit sent with its complement, frame dropped as an erasure when the pair disagrees | Entrant A, series shake_wifi_coexist round 1 | None isolated: A delivered on fewer layouts than B (alone: 2 of 4 against 1 of 4, but slower and 13-19 in the round), inseparable from its unequalised receiver | held | Needs a measurement of wrongly placed chunks with and without it |
 | Abandon a run on a simultaneous start and double the random wait | Entrant B, series shake_wifi_coexist round 1 | Zero etiquette violations in 40 matches; collisions were not what limited either side (alone, B delivers on 1 of 4 layouts) | rejected | Already present as `komm.interference.ListenBeforeTalk` (`note_collision`, `note_success`) |
 | Frames that carry their own chunk number, so soft bits are placed whatever was lost | Both, series shake_wifi_coexist round 1 | Entrants' clean-channel self-play only | rejected as a block | A composition of a repeated header and `komm.IncrementalRedundancy.positions` / `add` |
 | One phase line (constant phase plus residual carrier offset) fitted through all pilots of a block, instead of a decision-directed loop or per-pilot interpolation | Entrant A, series shake_wifi_coexist round 2 | Reviewer, entry alone on 6 layouts under the real settings, same frame, only the phase step changed: the entry's line fit delivered on 4 of 6 at a median of 37 ms; `pilot_phase_interp` on 3 of 6 at 66 ms; the round-1 `phase_track` loop on 3 of 6 at 106 ms. The round went 52-16 (24 deliveries in 40 matches, 14 the round before), confounded with a detection-threshold fix. Unit test at 0 dB, 50 pilots: symbol error 0.30 against 0.43 with interpolation and 0.29 with the phase known. The block itself could not be played by the referee (its simulator loads its own komm); in an offline replica of the link the entry's receiver decoded in 2 of 5 trials with the block and 0 of 5 with its own fit or with interpolation | merged, generalised | `komm.synchronization.pilot_phase_line`. The entry fitted a least-squares line through the angles of single pilots, which wraps near +-pi; the block takes the slope at which the pilots add up coherently, the maximum-likelihood form of the same fit |
 | Threshold the correlation at the first arrival rather than at the peak | Entrant A, series shake_wifi_coexist round 2 | Entrant's measurement on its round-1 recording: about 70% of clean frames had been rejected | rejected | A parameter choice for `komm.synchronization.detect(first=True, first_frac=...)`, already in the library |
 
+### Who the letters were (`shake_*` series, merged techniques only)
+
+| Series and round | Letter | Side |
+|---|---|---|
+| shake_board_bringup round 1 | B | Claude (Haiku 5.5) |
+| shake_board_bringup round 2 | A | Claude (Haiku 5.5) |
+| shake_drone_highspeed round 2 | A | Claude (Haiku 5.5) |
+| shake_factory_floor round 1 | A | Claude (Haiku 5.5) |
+| shake_jammer_tactical round 2 | A | Claude (Haiku 5.5) |
+| shake_mixed round 1 | B | GPT (Luna) |
+| shake_radar_comm round 2 | A / B | Claude (Haiku 5.5) / GPT (Luna) |
+| shake_radar_duel round 1 | B | GPT (Luna) |
+| shake_radar_shared rounds 1 and 2 | A / B | GPT (Luna) / Claude (Haiku 5.5) |
+| shake_satellite round 1 | B | Claude (Haiku 5.5) |
+| shake_sensor_near_far round 1 | A | Claude (Haiku 5.5) |
+| shake_sensor_near_far round 2 | B | Claude (Haiku 5.5) |
+| shake_shortwave_hf round 2 | A | GPT (Luna) |
+| shake_wifi_coexist round 2 | A | Claude (Haiku 5.5) |
+
 ## Fixes to komm itself
 
 | Change | Evidence |
 |---|---|
 | `komm.CyclicRedundancyCheck` implemented (upstream v0.37.0 has an empty class marked "Not implemented yet") | CRC-16/XMODEM and CRC-8 check values of "123456789"; round trips for lengths that are not a multiple of 8 |
+
+| Docstrings of `interference.notch`, `interference.excise`, `synchronization.cfo_search`, `synchronization.detect`, `synchronization.cfo_from_known` state their limits (edge leftover; bin leakage and false-removal rate; accuracy limit; which value `detect(first=True)` thresholds; estimator noise) | Each was reported by a series reviewer as having misled an entrant (shake_factory_floor rounds 1-2, shake_radar_comm round 1, shake_wifi_coexist round 2); the numbers in the docstrings were re-measured |
 
 ## Blocks from the toolkit
 
@@ -107,7 +119,7 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | `komm.waveforms.freq_shift` | Multiply by exp(2j*pi*f*(n0+n)): moves the signal up by f cycles/sample | toolkit | unit test | merged |
 | `komm.waveforms.lowpass` | Windowed-sinc low-pass FIR filter (same length out, delay compensated); cutoff is the one-sided bandwidth in c | toolkit | unit test | merged |
 | `komm.synchronization.KeyedSequence` | Keyed pseudo-random QPSK sequence | toolkit | unit test; used by reference radios | merged |
-| `komm.synchronization.FrameSync` | Timing (and, with a second copy of the reference per frame, carrier offset) of a link that repeats a known reference in every frame, accumulated over frames with each frame weighted by the inverse of its power | Entrant A, series shake_jammer_tactical round 2 | unit tests; round result 16 of 20 deliveries against 3 of 20 for the per-frame search it replaced (not isolated) | merged |
+| `komm.synchronization.FrameSync` | Timing (and, with a second copy of the reference per frame, carrier offset) of a link that repeats a known reference in every frame, accumulated over frames with each frame weighted by the inverse of its power; `forget=` fades old frames and `contrast()` says how far the best lag stands out | Entrant A, series shake_jammer_tactical round 2; forgetting and contrast from entrant A, series shake_shortwave_hf round 2 | unit tests; round result 16 of 20 deliveries against 3 of 20 for the per-frame search it replaced (not isolated) | merged |
 | `komm.synchronization.correlate` | Sliding correlation c[k] = sum_n x[k+n] conj(reference[n]) for k = 0..len(x)-len(reference), by FFT. Cost: abo | toolkit | unit test; used by reference radios | merged |
 | `komm.synchronization.detect` | Find a known sequence in x | toolkit | unit test; used by reference radios | merged |
 | `komm.synchronization.detect_segmented` | Like detect but tolerant of carrier offset: reference is cut into num_segments pieces, each correlated separat | toolkit | unit test | merged |
