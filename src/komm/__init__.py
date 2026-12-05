@@ -146,6 +146,8 @@ from .interference import BurstAccess
 from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import KeyedSequence, PilotCarrierTracker
 from .synchronization import FrameSync, KeyedSequence
+from .synchronization import KeyedSequence
+from .synchronization import CarrierOffsetPool
 
 # Util
 from ._util import global_rng
@@ -181,6 +183,7 @@ __all__ = [
     "PilotCarrierTracker",
     "PulseTracker",
     "BurstAccess",
+    "CarrierOffsetPool",
     "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",

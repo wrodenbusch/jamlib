@@ -5,6 +5,7 @@ import komm
 from komm import coding, equalization, interference, pipe
 from komm import synchronization as sync
 from komm import coding, equalization, interference, pipe, radar
+from komm import coding, equalization, interference, pipe, synchronization
 
 
 def test_successive_refinement_matches_single_quantizer():
@@ -496,3 +497,59 @@ def test_detect_repeats_rejects_noise_and_short_input():
     k, m, _ = sync.detect_repeats(noise, 125, 8, threshold=0.03)
     assert k is None and m < 0.03
     assert sync.detect_repeats(noise[:500], 125, 8) == (None, 0.0, 0.0)
+def _repeat_bursts(rng, f, gains, period=64, noise=0.5):
+    """One keyed sequence sent twice in a row per burst, at carrier offset f, in complex noise of the given power."""
+    ref = np.tile(komm.KeyedSequence(period, 11).sequence, 2)
+    n = np.arange(2 * period)
+    out = []
+    for g in gains:
+        w = np.sqrt(noise / 2) * (rng.standard_normal(2 * period) + 1j * rng.standard_normal(2 * period))
+        out.append(g * np.exp(1j * rng.uniform(0, 2 * np.pi)) * ref * np.exp(2j * np.pi * f * n) + w)
+    return out
+
+
+def test_carrier_offset_pool_beats_single_bursts_and_their_mean():
+    rng = np.random.default_rng(6)
+    f, period = 2e-3, 64
+    single, pooled, mean_of_estimates = [], [], []
+    for _ in range(40):
+        # 30 bursts at -3 dB, then 30 with the signal absent (detector false alarms)
+        bursts = _repeat_bursts(rng, f, [0.5] * 30 + [0.0] * 30)
+        pool = synchronization.CarrierOffsetPool(period)
+        each = [synchronization.cfo_from_repeats(x, period) for x in bursts]
+        for x in bursts:
+            est = pool.add(x[:period], x[period:])
+        assert pool.count == 60 and est == pool.estimate
+        single.append(each[0] - f)
+        pooled.append(est - f)
+        mean_of_estimates.append(np.mean(each) - f)
+    rms = lambda e: float(np.sqrt(np.mean(np.square(e))))
+    assert rms(pooled) < rms(single) / 2.5        # 30 bursts with signal, less what the 30 empty ones add
+    assert rms(pooled) < rms(mean_of_estimates) / 4  # empty bursts halve a plain mean; the pool is not biased
+
+
+def test_carrier_offset_pool_single_burst_ambiguity_and_forgetting():
+    rng = np.random.default_rng(7)
+    period = 64
+    x = _repeat_bursts(rng, 2e-4, [1.0])[0]
+    pool = synchronization.CarrierOffsetPool(period)
+    assert pool.estimate == 0.0 and pool.count == 0
+    assert np.isclose(pool.add(x[:period], x[period:]), synchronization.cfo_from_pair(x[:period], x[period:], period))
+    # near the ambiguity limit per-burst estimates wrap to the other sign and their mean collapses; the pool does not
+    edge = 0.49 / period
+    bursts = _repeat_bursts(rng, edge, [0.7] * 200)
+    pool = synchronization.CarrierOffsetPool(period)
+    for b in bursts:
+        pool.add(b[:period], b[period:])
+    each = [synchronization.cfo_from_repeats(b, period) for b in bursts]
+    assert min(each) < 0 < max(each)
+    assert abs(abs(pool.estimate) - edge) < 0.02 / period < abs(np.mean(each) - edge)
+    # the offset steps: a forgetting pool follows, an unbounded one stays in between
+    before = _repeat_bursts(rng, -3e-4, [1.0] * 100)
+    after = _repeat_bursts(rng, 3e-4, [1.0] * 30)
+    keep, forget = synchronization.CarrierOffsetPool(period), synchronization.CarrierOffsetPool(period, forget=0.8)
+    for b in before + after:
+        keep.add(b[:period], b[period:])
+        forget.add(b[:period], b[period:])
+    assert abs(forget.estimate - 3e-4) < 5e-5 < abs(keep.estimate - 3e-4)
+    assert komm.CarrierOffsetPool is synchronization.CarrierOffsetPool

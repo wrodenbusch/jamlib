@@ -209,6 +209,33 @@ def cfo_resolve(fine, coarse, spacing):
     (cfo_search, cfo_from_known). The result has the precision of fine provided coarse is within +-0.5/spacing of
     the truth; beyond that it is wrong by a whole multiple of 1/spacing. Cost: negligible."""
     return float(fine + np.round((coarse - fine) * spacing) / spacing)
+class CarrierOffsetPool:
+    """Carrier offset of one link pooled over many bursts. Each burst gives two receptions of the same transmitted
+    piece, `spacing` samples apart (a earlier), as for cfo_from_pair; the pool adds the complex sums `sum b conj(a)` of
+    all bursts and reports the phase of the total over 2*pi*spacing, in cycles/sample, unambiguous within
+    +-0.5/spacing. A strong burst so counts for more than a weak one, and a burst of noise alone adds some error but
+    does not pull the estimate towards zero as it does a mean of per-burst estimates; nor do bursts near the
+    ambiguity limit cancel each other. While the offset is the same in every burst the error falls about as
+    1/sqrt(bursts); the offset must be common to all pooled bursts. With forget < 1 the running sum is
+    multiplied by that factor before each burst, a memory of about 1/(1-forget) bursts that follows a drifting offset
+    at the price of a higher error floor. add(a, b) returns the estimate with that burst included; estimate is the
+    current value (0.0 before any burst) and count the number of bursts added. Cost: one inner product per burst."""
+
+    def __init__(self, spacing, forget=1.0):
+        self.spacing, self.forget = int(spacing), float(forget)
+        self.count = 0
+        self._sum = 0j
+
+    def add(self, a, b):
+        a = np.asarray(a, np.complex128)
+        b = np.asarray(b, np.complex128)
+        self._sum = self.forget * self._sum + np.vdot(a, b)
+        self.count += 1
+        return self.estimate
+
+    @property
+    def estimate(self):
+        return float(np.angle(self._sum) / (2 * np.pi * self.spacing)) if self._sum != 0 else 0.0
 
 
 def cfo_from_known(x, reference, num_segments=8):
