@@ -63,6 +63,18 @@ def remove_periodic(profiles, period, offset=0):
     return M
 
 
+def mirror_ratio(power):
+    """Doppler asymmetry of a range-Doppler map (rows in FFT order, as returned by range_doppler): each cell's power
+    divided by the power of the cell at the opposite Doppler and the same range (row -k). A return whose strength
+    changes from pulse to pulse while its phase stays put (a static reflector under an emission of uneven energy)
+    spreads equally to +k and -k and scores about 1; a reflector at one constant speed sits on one side only and
+    scores high. Rows 0 and fft_size/2 are their own mirror and score 1. In noise alone the ratio exceeds r with
+    probability 1/(1 + r), so it is a test to combine with a power threshold, not a detector. Two reflectors at
+    opposite speeds and the same range hide each other. Returns an array like power. Cost: negligible."""
+    p = np.asarray(power, np.float64)
+    return p / (np.roll(p[::-1], 1, axis=0) + 1e-300)
+
+
 def cfar(power, guard=2, train=8, factor=12.0):
     """Cell-averaging constant-false-alarm detector along the last axis: a cell is a detection when it exceeds
     `factor` times the mean of the `train` cells on each side beyond `guard` guard cells (edges wrap).

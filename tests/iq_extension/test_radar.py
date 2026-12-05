@@ -77,3 +77,35 @@ def test_remove_periodic():
     row = int(round(fd * seg / fs * 256))
     assert j + 30 == d0 and abs(i + 3 - row) <= 1            # the moving target
     assert clean[row, d0] > 0.7 * plain[row, d0]
+
+
+def test_mirror_ratio():
+    p = np.abs(cn(64 * 50, 1.0).reshape(64, 50)) ** 2
+    m = radar.mirror_ratio(p)
+    assert m.shape == p.shape and np.allclose(m[0], 1) and np.allclose(m[32], 1)
+    assert np.allclose(m[5] * m[-5], 1) and np.allclose(m[5], p[5] / p[59])
+    # in noise alone the ratio exceeds r with probability 1/(1+r)
+    n = np.abs(np.fft.fft(cn(256 * 400, 1.0).reshape(256, 400), axis=0)) ** 2
+    assert abs((radar.mirror_ratio(n)[1:128] > 3).mean() - 0.25) < 0.02
+    # framed data stream as the probe (see test_remove_periodic): the static reflector's ghost at the frame rate is
+    # two-sided, the moving target one-sided
+    rng = np.random.default_rng(5)
+    fs, seg, per, nfr, D = 1e6, 200, 5, 40, 300
+    pre = radar.phase_coded_pulse(96, 3)
+    em = np.concatenate([np.concatenate([pre, np.exp(2j * np.pi * rng.integers(0, 4, 736) / 4), pre, np.zeros(72)])
+                         for _ in range(nfr)])
+    d0, fd = 144, 350.0
+    y = radar.synth_echo(em, d0, fd, 0.07, fs) + radar.synth_echo(em, 171, 0.0, 0.3, fs) \
+        + radar.synth_echo(em, 2, 0.0, 0.8, fs)
+    y = y + cn(len(y), 0.5)
+    prof = np.array([radar.matched_filter(y[i * seg:(i + 1) * seg + D], em[i * seg:(i + 1) * seg], D)
+                     for i in range(nfr * per - 2)])
+    power = radar.range_doppler(prof, fft_size=256)
+    m = radar.mirror_ratio(power)
+    gi, gj = np.unravel_index(int(np.argmax(power[3:-2, 30:])), power[3:-2, 30:].shape)
+    assert gj + 30 != d0 and 1 / 3 < m[gi + 3, gj + 30] < 3  # strongest cell: the ghost, and it is two-sided
+    row = int(round(fd * seg / fs * 256))
+    assert m[row, d0] > 20
+    keep = np.where(m > 3, power, 0.0)[3:-2, 30:]
+    i, j = np.unravel_index(int(np.argmax(keep)), keep.shape)
+    assert j + 30 == d0 and abs(i + 3 - row) <= 1
