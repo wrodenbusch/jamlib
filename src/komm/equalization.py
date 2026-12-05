@@ -39,6 +39,38 @@ def estimate_taps_masked(received, reference, num_taps, valid, ridge=1e-3):
     return h, float(np.mean(np.abs(e) ** 2))
 
 
+def estimate_taps_around_peak(received, reference, num_taps, precursor, peak=None, valid=None, ridge=1e-3):
+    """Least-squares channel taps in a window placed around the strongest path instead of at the first one. Finds the
+    position `peak` where |correlation of received with reference| is largest (or takes `peak` as given, e.g. a lag
+    accumulated over many frames), starts the window `precursor` samples before it (at 0 if the peak is nearer the
+    beginning than that) and fits num_taps taps there as estimate_taps does (as estimate_taps_masked if `valid`, one
+    bool per received sample, is given). Returns (start, h, noise_power): received[start] is where reference[0]
+    arrives through h[0], and the strongest path is h[peak - start] (= h[precursor] unless the window was stopped
+    at 0). Paths up to `precursor` samples earlier than the strongest one and up to num_taps-1-precursor later are
+    modelled; anything outside counts as noise, and every tap of the window that holds no path still adds its
+    share of estimation noise (about noise_power/len(reference) each), so precursor and num_taps are worth no more
+    than the echo spread. The strongest path is found from the plain correlation: a carrier offset above about
+    0.2/len(reference) cycles/sample, or noise so strong that the peak itself is lost (correlation gain is
+    len(reference)), puts the window in the wrong place with no warning; when two paths are nearly equal the
+    choice between them can change from one reception to the next, which moves `start` (and the taps with it) by
+    their separation. Cost: one direct correlation, len(received)*len(reference) multiplications, unless `peak`
+    is given, plus estimate_taps."""
+    received = np.asarray(received, np.complex128)
+    reference = np.asarray(reference, np.complex128)
+    if peak is None:
+        if len(received) < len(reference):
+            raise ValueError(f"received has {len(received)} samples, fewer than the reference's {len(reference)}")
+        peak = int(np.argmax(np.abs(np.correlate(received, reference, "valid"))))
+    start = max(0, int(peak) - int(precursor))
+    if len(received) < start + len(reference):
+        raise ValueError(f"received has {len(received)} samples, the window needs {start + len(reference)}")
+    if valid is None:
+        h, noise_power = estimate_taps(received[start:], reference, num_taps, ridge)
+    else:
+        h, noise_power = estimate_taps_masked(received[start:], reference, num_taps, np.asarray(valid, bool)[start:], ridge)
+    return start, h, noise_power
+
+
 def estimate_taps_cyclic(received, reference, num_taps):
     """Channel taps from a sequence that was sent twice in a row (or with a cyclic prefix): received is one period taken
     after at least num_taps-1 samples of the previous copy. Frequency-domain division, exact for a flat-spectrum reference
