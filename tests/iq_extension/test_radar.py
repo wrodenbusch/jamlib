@@ -44,3 +44,36 @@ def test_radar_blocks():
     assert abs(np.argmax(np.abs(radar.matched_filter(radar.synth_echo(np.concatenate([c, np.zeros(300)]), 99.5, 0, 1, 1e6), c, 240))) - 99.5) <= 0.5
     P0 = radar.range_doppler(np.array(prof), remove_static=False)
     assert abs(radar.peak(P0)[1] - 20) < 0.5                 # without clutter removal the static return wins
+
+
+def test_remove_periodic():
+    # exact: anything that recurs every `period` pulses vanishes, whatever the starting position
+    base = cn(5 * 40, 1.0).reshape(5, 40)
+    tiled = np.tile(base, (12, 1))[3:55]
+    assert np.allclose(radar.remove_periodic(tiled, 5), 0)
+    assert np.allclose(radar.remove_periodic(tiled, 5, offset=3), 0)
+    assert not np.allclose(radar.remove_periodic(tiled, 4), 0)
+    # a framed data stream as the probe: 5 pulses of 200 samples per frame, a fixed preamble at both ends of the
+    # frame and a silent tail, so static returns are modulated at the frame rate
+    rng = np.random.default_rng(5)
+    fs, seg, per, nfr, D = 1e6, 200, 5, 40, 300
+    pre = radar.phase_coded_pulse(96, 3)
+    em = np.concatenate([np.concatenate([pre, np.exp(2j * np.pi * rng.integers(0, 4, 736) / 4), pre, np.zeros(72)])
+                         for _ in range(nfr)])
+    d0, fd = 144, 350.0
+    y = radar.synth_echo(em, d0, fd, 0.07, fs) + radar.synth_echo(em, 171, 0.0, 0.3, fs) \
+        + radar.synth_echo(em, 2, 0.0, 0.8, fs)
+    y = y + cn(len(y), 0.5)
+    nseg = nfr * per - 2
+    prof = np.array([radar.matched_filter(y[i * seg:(i + 1) * seg + D], em[i * seg:(i + 1) * seg], D)
+                     for i in range(nseg)])
+    plain = radar.range_doppler(prof, fft_size=256)
+    clean = radar.range_doppler(radar.remove_periodic(prof, per), fft_size=256)
+    body = lambda m: m[3:-2, 30:]                            # away from speed zero and from the leakage
+    gi, gj = np.unravel_index(int(np.argmax(body(plain))), body(plain).shape)
+    frame_rows = np.round(256 / per * np.arange(1, per))     # Doppler rows of the frame rate and its multiples
+    assert abs(gj + 30 - 171) <= 1 and np.min(np.abs(gi + 3 - frame_rows)) <= 2      # the static reflector's ghost
+    i, j = np.unravel_index(int(np.argmax(body(clean))), body(clean).shape)
+    row = int(round(fd * seg / fs * 256))
+    assert j + 30 == d0 and abs(i + 3 - row) <= 1            # the moving target
+    assert clean[row, d0] > 0.7 * plain[row, d0]

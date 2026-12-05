@@ -45,6 +45,24 @@ def range_doppler(profiles, fft_size=None, remove_static=True, window=True):
     return np.abs(np.fft.fft(M, fft_size, axis=0)) ** 2
 
 
+def remove_periodic(profiles, period, offset=0):
+    """Subtract from each range profile the average of the profiles at the same position within a cycle of `period`
+    pulses (profile i has position (i + offset) % period). profiles: (npulse, nrange), as for range_doppler.
+    This removes everything that repeats exactly every `period` pulses: static returns and their range sidelobes
+    even when the emitted content or energy differs from pulse to pulse but recurs cyclically (a frame with a fixed
+    preamble, pilots or a silent gap), which the single average of remove_static leaves behind at Doppler multiples
+    of 1/period cycle per repetition interval. A reflector whose Doppler is a multiple of 1/period cycle per
+    interval (speed zero included) is removed with it; others lose about period/npulse of their power.
+    Returns an array like profiles. Cost: negligible."""
+    M = np.array(profiles, np.complex128)
+    pos = (np.arange(M.shape[0]) + int(offset)) % int(period)
+    for p in range(int(period)):
+        sel = pos == p
+        if sel.any():
+            M[sel] -= M[sel].mean(0)
+    return M
+
+
 def cfar(power, guard=2, train=8, factor=12.0):
     """Cell-averaging constant-false-alarm detector along the last axis: a cell is a detection when it exceeds
     `factor` times the mean of the `train` cells on each side beyond `guard` guard cells (edges wrap).
