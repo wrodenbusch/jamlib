@@ -59,6 +59,47 @@ def detect(x, reference, threshold=0.0, first=False, first_frac=0.5):
     return (k if m[k] >= threshold else None), float(m[k])
 
 
+class RepeatDetector:
+    """Timing of a known sequence that recurs at the same position in every frame, from frames that are each too weak
+    to detect alone. add(x) correlates one frame with the reference at lags 0..num_lags-1 (x[0] is the earliest
+    sample the sequence can start at; x needs len(reference)+num_lags-1 samples) and adds the normalised magnitudes
+    (the metric of detect) to a running sum, returning this frame's metrics. Magnitudes are summed, so frames add
+    whatever their carrier phase or fading phase: the true lag grows as the number of frames, the noise lags as its
+    square root. best() returns (lag, metric, contrast): the strongest lag, its mean metric per frame, and how many
+    standard deviations of the other lags it stands above their mean (lags within `guard` of the peak are left out;
+    0.0 with too few other lags). forget < 1 multiplies the running sum before each add, so old frames fade out.
+    A sequence that moves by a sample or more between frames (clock drift) smears over lags. Cost: one correlate
+    per frame."""
+
+    def __init__(self, reference, num_lags, forget=1.0):
+        self.reference = np.asarray(reference, np.complex128)
+        self.num_lags, self.forget = int(num_lags), float(forget)
+        self.energy = float(np.sum(np.abs(self.reference) ** 2))
+        self.score = np.zeros(self.num_lags)
+        self.weight = 0.0
+
+    def add(self, x):
+        n = len(self.reference)
+        x = np.asarray(x, np.complex128)[:n + self.num_lags - 1]
+        if len(x) < n + self.num_lags - 1:
+            raise ValueError("x must hold len(reference) + num_lags - 1 samples")
+        p = np.concatenate([[0.0], np.cumsum(np.abs(x) ** 2)])
+        m = np.abs(correlate(x, self.reference)) / np.sqrt(np.maximum(p[n:] - p[:-n], 1e-12) * self.energy)
+        self.score = self.forget * self.score + m
+        self.weight = self.forget * self.weight + 1.0
+        return m
+
+    def best(self, guard=1):
+        if self.weight == 0.0:
+            return None, 0.0, 0.0
+        k = int(np.argmax(self.score))
+        others = np.abs(np.arange(self.num_lags) - k) > guard
+        contrast = 0.0
+        if np.sum(others) >= 3:
+            contrast = float((self.score[k] - np.mean(self.score[others])) / (np.std(self.score[others]) + 1e-12))
+        return k, float(self.score[k] / self.weight), contrast
+
+
 def detect_segmented(x, reference, num_segments=4):
     """Like detect but tolerant of carrier offset: reference is cut into num_segments pieces, each correlated separately, and the
     magnitudes added. Tolerates about num_segments times more offset than detect, at lower sensitivity. Returns

@@ -553,3 +553,46 @@ def test_carrier_offset_pool_single_burst_ambiguity_and_forgetting():
         forget.add(b[:period], b[period:])
     assert abs(forget.estimate - 3e-4) < 5e-5 < abs(keep.estimate - 3e-4)
     assert komm.CarrierOffsetPool is synchronization.CarrierOffsetPool
+def test_repeat_detector_finds_timing_single_frames_cannot():
+    rng = np.random.default_rng(7)
+    ref = komm.KeyedSequence(192, 11).sequence
+    num_lags, true_lag, frames, trials = 46, 28, 32, 20
+
+    def frame():
+        x = np.sqrt(0.25) * (rng.standard_normal(400) + 1j * rng.standard_normal(400))   # noise power 0.5
+        gain = 0.07 * (rng.standard_normal() + 1j * rng.standard_normal())               # fading, mean power ~0.01
+        x[true_lag:true_lag + 192] += gain * ref
+        return x
+
+    single = accumulated = 0
+    for _ in range(trials):
+        det = synchronization.RepeatDetector(ref, num_lags)
+        for _ in range(frames):
+            m = det.add(frame())
+            single += int(np.argmax(m)) == true_lag
+        lag, metric, contrast = det.best()
+        accumulated += lag == true_lag
+        assert 0.0 < metric < 1.0
+    assert single < 0.6 * trials * frames          # one frame at a time is unreliable
+    assert accumulated == trials                   # the running sum is not
+    assert contrast > 4.0
+
+    det = synchronization.RepeatDetector(ref, num_lags)
+    assert det.best() == (None, 0.0, 0.0)
+    clean = np.zeros(400, complex)
+    clean[5:197] = ref
+    m = det.add(clean)
+    assert m.shape == (num_lags,) and np.isclose(m[5], 1.0) and det.best()[0] == 5
+    np.testing.assert_allclose(m[5], synchronization.detect(clean[:192 + num_lags - 1], ref)[1])
+    try:
+        det.add(clean[:100])
+        assert False
+    except ValueError:
+        pass
+    fading = synchronization.RepeatDetector(ref, num_lags, forget=0.5)   # old frames fade out
+    fading.add(clean)
+    for _ in range(12):
+        moved = np.zeros(400, complex)
+        moved[20:212] = ref
+        fading.add(moved)
+    assert fading.best()[0] == 20 and fading.weight < 2.0 + 1e-9

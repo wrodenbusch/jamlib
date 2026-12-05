@@ -148,6 +148,7 @@ from .synchronization import KeyedSequence, PilotCarrierTracker
 from .synchronization import FrameSync, KeyedSequence
 from .synchronization import KeyedSequence
 from .synchronization import CarrierOffsetPool
+from .synchronization import KeyedSequence, RepeatDetector
 
 # Util
 from ._util import global_rng
@@ -178,6 +179,7 @@ __all__ = [
     "FrameSync",
     "IncrementalRedundancy",
     "KeyedSequence",
+    "RepeatDetector",
     "LDPCCode",
     "ListenBeforeTalk",
     "PilotCarrierTracker",
