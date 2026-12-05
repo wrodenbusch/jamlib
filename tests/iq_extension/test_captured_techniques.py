@@ -370,3 +370,47 @@ def test_doppler_scan_tells_folded_speeds_apart_when_pulses_are_jittered():
     prof = rng.standard_normal((n, 6)) + 1j * rng.standard_normal((n, 6))
     P = radar.doppler_scan(prof, np.arange(n) * pri / fs, np.arange(n) * fs / (n * pri))
     assert np.allclose(P, radar.range_doppler(prof, fft_size=n, window=False))
+def _pulse_power(n, period, first, width, rng, level=60.0, drop=()):
+    p = np.abs(rng.standard_normal(n) + 1j * rng.standard_normal(n)) ** 2 * 0.25
+    k = 0
+    while first + k * period < n:
+        if k not in drop:
+            s = int(round(first + k * period))
+            p[s:s + width] += level
+        k += 1
+    return p
+
+
+def test_pulse_tracker_predicts_fractional_period_across_blocks():
+    rng = np.random.default_rng(5)
+    period, first, width = 4321.4, 777, 90
+    p = _pulse_power(60000, period, first, width, rng, drop=(3, 4))
+    p[first + 30:first + 50] = 0.1                       # a dip inside the first pulse is not a second pulse
+    tr = interference.PulseTracker(threshold=4.0, min_gap=1000)
+    assert tr.fit() is None and not tr.mask(0, 1000).any()
+    for b in range(40):                                  # 1000-sample blocks; some pulses straddle a boundary
+        tr.update(p[b * 1000:(b + 1) * 1000], b * 1000)
+    a, est = tr.fit()
+    r = (a - first) % est
+    assert abs(est - period) < 0.5 and min(r, est - r) < 8
+    assert width <= tr.width <= width + 16
+    truth = np.zeros(20000, bool)
+    for k in range(9, 14):
+        s = int(round(first + k * period))
+        truth[s - 40000:s - 40000 + width + 300] = True
+    m = tr.mask(40000, 20000, before=20, after=300 + 20)
+    assert not (truth & ~m).any()                        # every protected sample is covered
+    assert m.mean() < truth.mean() + 0.02                # and little else
+
+
+def test_pulse_tracker_reports_nothing_without_a_train():
+    rng = np.random.default_rng(6)
+    tr = interference.PulseTracker(threshold=4.0, min_gap=1000)
+    for b in range(20):
+        tr.update(np.abs(rng.standard_normal(1000) + 1j * rng.standard_normal(1000)) ** 2 * 0.25, b * 1000)
+    assert tr.fit() is None and tr.starts == []
+    p = np.zeros(12000)
+    for s in (500, 3100, 9000):                          # three pulses that fit no common period
+        p[s:s + 80] = 50.0
+    tr.update(p, 0)
+    assert tr.fit() is None and not tr.mask(12000, 5000, 50, 300).any()

@@ -146,6 +146,95 @@ def pulse_train(power, min_period, max_period):
     return T, start, float(on.mean()), float(norm.max() / ac[0])
 
 
+class PulseTracker:
+    """Follows a periodic pulse train block by block and predicts where its coming pulses fall.
+
+    update(power, t0) takes |x|^2 of consecutive samples, the first at absolute sample index t0 (feed blocks in
+    order). A pulse is a run where the moving average of power over `smooth` samples exceeds `threshold`; runs that
+    begin less than min_gap after the start of the previous pulse are counted as part of it, so a dip inside a
+    pulse does not make a second one. fit() returns (t_ref, period): a least-squares line through the last `memory`
+    pulse starts, period in samples (fractional), or None until min_pulses starts lie within `tolerance` samples
+    of one line. Missed pulses are bridged (gaps of whole multiples of the period); a stray detection spoils the
+    fit until it has left the memory. mask(t0, n, before, after) is a boolean array over samples t0..t0+n-1, True
+    from `before` samples ahead of each predicted pulse start until `after` samples past its end (start + width,
+    width being the longest pulse seen); all False while fit() is None. Starts are located to within about `smooth`
+    samples, early rather than late. Cost: a few cumulative sums per block, far below 1 Mi.
+
+    Parameters:
+        threshold: smoothed power above which a pulse is on.
+        smooth: moving-average length in samples.
+        min_gap: least spacing of two pulse starts in samples.
+        tolerance: largest deviation of a start from the fitted line, in samples.
+        min_pulses: starts needed before a period is reported (at least 2).
+        memory: number of most recent starts kept for the fit."""
+
+    def __init__(self, threshold, smooth=8, min_gap=200, tolerance=6.0, min_pulses=3, memory=12):
+        self.threshold, self.smooth, self.min_gap = float(threshold), int(smooth), int(min_gap)
+        self.tolerance, self.min_pulses, self.memory = float(tolerance), max(int(min_pulses), 2), int(memory)
+        self.starts = []
+        self.width = 0
+        self._tail = np.zeros(self.smooth - 1)
+        self._was_on = False
+        self._fit = None
+        self._fit_for = None
+
+    def update(self, power, t0):
+        p = np.asarray(power, np.float64)
+        if len(p) == 0:
+            return
+        c = np.concatenate([[0.0], np.cumsum(np.concatenate([self._tail, p]))])
+        on = (c[self.smooth:] - c[:-self.smooth]) > self.threshold * self.smooth
+        edge = np.diff(np.concatenate([[self._was_on], on]).astype(np.int8))
+        if self._was_on and self.starts:                    # a pulse still on at the start of this block
+            off = np.flatnonzero(~on)
+            end = int(t0) + (int(off[0]) if len(off) else len(on))
+            self.width = max(self.width, end - self.starts[-1])
+        for j in np.flatnonzero(edge == 1):
+            t = int(t0) + int(j) - (self.smooth - 1)
+            off = np.flatnonzero(~on[j:])
+            end = int(t0) + int(j) + (int(off[0]) if len(off) else len(on) - int(j))
+            if self.starts and t - self.starts[-1] < self.min_gap:
+                self.width = max(self.width, end - self.starts[-1])
+                continue
+            self.starts.append(t)
+            self.width = max(self.width, end - t)
+        self.starts = self.starts[-self.memory:]
+        if self.smooth > 1:
+            self._tail = np.concatenate([self._tail, p])[-(self.smooth - 1):]
+        self._was_on = bool(on[-1])
+
+    def fit(self):
+        key = (len(self.starts), self.starts[-1] if self.starts else None)
+        if key == self._fit_for:
+            return self._fit
+        self._fit_for, self._fit = key, None
+        s = np.asarray(self.starts, np.float64)
+        if len(s) < self.min_pulses:
+            return None
+        d = np.diff(s)
+        m = np.concatenate([[0.0], np.cumsum(np.round(d / d.min()))])
+        A = np.stack([np.ones_like(m), m], 1)
+        (a, period), *_ = np.linalg.lstsq(A, s, rcond=None)
+        if period > 0 and np.max(np.abs(A @ np.array([a, period]) - s)) <= self.tolerance:
+            self._fit = (float(a), float(period))
+        return self._fit
+
+    def mask(self, t0, n, before=0, after=0):
+        out = np.zeros(int(n), np.bool_)
+        f = self.fit()
+        if f is None:
+            return out
+        a, period = f
+        k0 = int(np.floor((t0 - self.width - after - a) / period))
+        k1 = int(np.ceil((t0 + n + before - a) / period))
+        for k in range(k0, k1 + 1):
+            lo = int(np.floor(a + k * period - before)) - int(t0)
+            hi = int(np.ceil(a + k * period + self.width + after)) - int(t0)
+            if hi > 0 and lo < n:
+                out[max(lo, 0):min(hi, int(n))] = True
+        return out
+
+
 def cancel(x, reference, num_taps=8, lead=0):
     """Subtract a known waveform that arrives through an unknown short channel: fits num_taps taps (least squares)
     so that reference, delayed by -lead..num_taps-1-lead samples, best explains x, and removes it. reference must be aligned with

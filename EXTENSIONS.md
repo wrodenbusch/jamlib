@@ -21,6 +21,7 @@ jamming or deception are never merged.
 | Entrant A of series shake_factory_floor (letter only; the reviewer is not told which model) | 1 | `estimate_taps_masked` (1 technique) |
 | Entrant known by letter only (blind review) | 1 | `FrameSync` (series shake_jammer_tactical round 2, entrant A) |
 | Entrant B, series shake_radar_duel (side not disclosed to the reviewer) | 1 | `radar.doppler_scan` (1 technique) |
+| Both entrants | 4 | `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler`, `PulseTracker` (3 techniques) |
 
 The reviewer that made these decisions is a Claude model, the same family as one entrant. Decisions are therefore
 backed by tests in `tests/iq_extension/` and by the measurements cited below.
@@ -63,6 +64,7 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | Carrier-offset correction of slow time from the radar's own leakage before static removal | A, series shake_radar_duel round 1 | Referee matches with the step disabled were identical (3 of 3, median block 27, same seed): the radar's own returns carry no offset | rejected | Did not help; never exercised |
 | Report only after three consecutive evaluations agree | A, series shake_radar_duel round 1 | With the gate removed the entry still reported first and correctly in 6 of 6 referee matches (median block 25) | rejected | No measurable effect beyond the detection threshold; bookkeeping, not a block |
 | Continuous keyed periodic code, one range profile per code period, mean removal and Doppler FFT | A, series shake_radar_duel round 1 | 40 of 40 targets first, median block about 20 | rejected as a block | A composition of `KeyedSequence`, `radar.matched_filter` and `radar.range_doppler` |
+| Streaming tracker of a periodic pulse train with a predicted keep-out mask | Entrants A and B, independently, series shake_radar_shared round 1 | A's own detector: zero penalty in 25 of 40 matches and in 6 of 6 solo replays. The block in A's link (referee replay, 6 layouts, solo): 6 of 6 delivered, 0.11 points of penalty in total, against roughly 3 per match unprotected. B's version lost its fit after one stray detection and paid 60.6 points | merged, rewritten | `komm.interference.PulseTracker`. Takes B's least-squares fit over pulse numbers and A's rule that a detection close to the last start is the same pulse; the existing `pulse_train` is batch-only with a whole-sample period |
 
 ## Fixes to komm itself
 
@@ -134,6 +136,7 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | `komm.interference.busy_map` | Occupancy within a block: mean power in consecutive windows of `win` samples compared with factor*noise_power | toolkit | unit test | merged |
 | `komm.interference.ListenBeforeTalk` | Bookkeeping for polite access | toolkit | unit test | merged |
 | `komm.interference.pulse_train` | Find a periodic pulse train in a power trace (one value per sample or per window, e.g | toolkit | unit test | merged |
+| `komm.interference.PulseTracker` | Follows a periodic pulse train block by block (least-squares fractional period, missed pulses bridged) and predicts a keep-out mask for coming samples | entrants A and B, series shake_radar_shared round 1 | unit tests; referee replay: 6/6 deliveries, penalty 0.02 points per match where transmitting through the windows costs about 3 | merged |
 | `komm.interference.cancel` | Subtract a known waveform that arrives through an unknown short channel: fits num_taps taps (least squares) so | toolkit | unit test | merged |
 | `komm.impairments.remove_dc` | Subtract the mean of x | toolkit | unit test | merged |
 | `komm.impairments.iq_imbalance_estimate` | Blind estimate of receiver I/Q gain and phase mismatch from signal statistics, for a zero-mean signal whose tr | toolkit | unit test | merged |

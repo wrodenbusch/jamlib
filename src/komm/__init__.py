@@ -140,7 +140,7 @@ from ._sources.MarkovChain import MarkovChain
 from . import coding, equalization, impairments, interference, measurement, pipe, radar, synchronization, waveforms
 from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
-from .interference import ListenBeforeTalk
+from .interference import ListenBeforeTalk, PulseTracker
 from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import KeyedSequence, PilotCarrierTracker
 from .synchronization import FrameSync, KeyedSequence
@@ -177,6 +177,7 @@ __all__ = [
     "LDPCCode",
     "ListenBeforeTalk",
     "PilotCarrierTracker",
+    "PulseTracker",
     "SuccessiveRefinementQuantizer",
     # _algebra
     "BinaryPolynomial",
