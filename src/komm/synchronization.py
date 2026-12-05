@@ -102,6 +102,66 @@ def detect_cfo(x, reference, fmax, num_steps=33, offsets=0, max_index=None):
             tot[i] += c[o:o + K]
     i, k = np.unravel_index(int(np.argmax(tot)), tot.shape)
     return int(k), float(freqs[i]), float(tot[i, k] / max(np.median(tot), 1e-12))
+class FrameSync:
+    """Timing and carrier offset of a link that sends the same known `reference` at the same place in every frame,
+    accumulated over frames instead of decided frame by frame. add(x) takes one frame (x[0] = the nominal position
+    of the reference, the true one being 0..max_lag samples later) and adds, for every lag, the squared normalised
+    correlation (as detect) to a running total; `lag` is the lag with the largest total. The gain and phase may
+    differ from frame to frame (fading, carrier drift): only magnitudes are added. With `spacing`, each frame
+    carries the reference a second time `spacing` samples after the first; then the products of the two
+    correlations are also added per lag and `cfo` is the phase of that sum over 2*pi*spacing, in cycles/sample,
+    unambiguous within +-0.5/spacing. Every frame is weighted by the inverse of its own power, so a frame
+    drowned in a loud burst adds little. `metric` is the mean squared normalised correlation at `lag` (0..1; about
+    1/len(reference) when there is no signal). The delay must be the same in every frame; a carrier offset above
+    about 0.2/len(reference) cycles/sample weakens it. Memory is one number per lag, no frames are kept.
+    Cost: two correlate calls per frame with spacing, one without (about 0.3 Mi each for 160 samples)."""
+
+    def __init__(self, reference, max_lag, spacing=None):
+        self.reference = np.asarray(reference, np.complex128)
+        self.max_lag = int(max_lag)
+        self.spacing = None if spacing is None else int(spacing)
+        self.num_frames = 0
+        self._power = np.zeros(self.max_lag + 1)
+        self._pair = np.zeros(self.max_lag + 1, np.complex128)
+        self._eref = float(np.sum(np.abs(self.reference) ** 2))
+
+    def _corr(self, x):
+        n = len(self.reference)
+        c = correlate(x, self.reference)
+        p = np.concatenate([[0.0], np.cumsum(np.abs(x) ** 2)])
+        e = np.maximum(p[n:] - p[:len(p) - n], 1e-12) * self._eref
+        return c / np.sqrt(e)
+
+    def add(self, x):
+        """Take in one frame; returns the current lag."""
+        x = np.asarray(x, np.complex128)
+        w = self.max_lag + len(self.reference)
+        need = w if self.spacing is None else w + self.spacing
+        if len(x) < need:
+            raise ValueError(f"frame of {len(x)} samples is shorter than the {need} needed")
+        c1 = self._corr(x[:w])
+        self._power += np.abs(c1) ** 2
+        if self.spacing is not None:
+            c2 = self._corr(x[self.spacing:self.spacing + w])
+            self._power += np.abs(c2) ** 2
+            self._pair += c2 * np.conj(c1)
+        self.num_frames += 1
+        return self.lag
+
+    @property
+    def lag(self):
+        return int(np.argmax(self._power))
+
+    @property
+    def metric(self):
+        n = self.num_frames * (1 if self.spacing is None else 2)
+        return float(self._power[self.lag] / n) if n else 0.0
+
+    @property
+    def cfo(self):
+        if self.spacing is None or self.num_frames == 0:
+            return None
+        return float(np.angle(self._pair[self.lag]) / (2 * np.pi * self.spacing))
 
 
 def cfo_from_repeats(x, period, num_repeats=2):

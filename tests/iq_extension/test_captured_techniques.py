@@ -276,3 +276,47 @@ def test_estimate_taps_masked_ignores_removed_samples():
     # nothing usable: no estimate, and it says so
     c, nc = equalization.estimate_taps_masked(z, ref, 4, np.zeros(128, bool))
     assert not c.any() and nc == float("inf")
+def _fading_frames(num_frames, lag, f, seed, amp=0.32, noise=0.5, loud=()):
+    """Frames of 400 samples: reference at `lag` and again 200 later, a new Rayleigh gain per frame, carrier offset f."""
+    rng = np.random.default_rng(seed)
+    ref = sync.KeyedSequence(96, 77).sequence
+    frames = []
+    for t in range(num_frames):
+        x = np.zeros(400, np.complex128)
+        x[lag:lag + 96] = ref
+        x[lag + 200:lag + 296] = ref
+        g = (rng.standard_normal() + 1j * rng.standard_normal()) / np.sqrt(2)
+        x = amp * g * x * np.exp(2j * np.pi * f * (400 * t + np.arange(400)))
+        p = 16.0 if t in loud else noise
+        frames.append(x + np.sqrt(p / 2) * (rng.standard_normal(400) + 1j * rng.standard_normal(400)))
+    return ref, frames
+
+
+def test_frame_sync_accumulates_timing_where_single_frames_fail():
+    ref, frames = _fading_frames(300, lag=31, f=374e-6, seed=5, loud=range(10, 40))
+    single = [sync.detect(x[:64 + 96], ref)[0] for x in frames]
+    assert np.mean(np.array(single) == 31) < 0.9          # frame-by-frame timing is often wrong here
+    fs = komm.FrameSync(ref, max_lag=64, spacing=200)
+    for x in frames:
+        fs.add(x)
+    assert fs.lag == 31 and fs.num_frames == 300
+    assert abs(fs.cfo - 374e-6) < 30e-6
+    assert fs.metric > 3.0 / 96                            # well above the no-signal level of 1/len(reference)
+
+
+def test_frame_sync_without_signal_and_without_spacing():
+    rng = np.random.default_rng(6)
+    ref = sync.KeyedSequence(96, 77).sequence
+    fs = sync.FrameSync(ref, max_lag=64)
+    for _ in range(200):
+        fs.add(rng.standard_normal(400) + 1j * rng.standard_normal(400))
+    assert fs.cfo is None and abs(fs.metric - 1.0 / 96) < 0.5 / 96
+    clean = np.zeros(400, np.complex128)
+    clean[20:116] = 0.5j * ref
+    one = sync.FrameSync(ref, max_lag=64)
+    assert one.add(clean) == 20 and one.metric > 0.999
+    try:
+        one.add(clean[:100])
+        assert False
+    except ValueError:
+        pass

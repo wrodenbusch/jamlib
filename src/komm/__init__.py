@@ -143,6 +143,7 @@ from .equalization import ChannelTracker
 from .interference import ListenBeforeTalk
 from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import KeyedSequence, PilotCarrierTracker
+from .synchronization import FrameSync, KeyedSequence
 
 # Util
 from ._util import global_rng
@@ -170,6 +171,7 @@ __all__ = [
     # IQ extension: classes
     "ChannelTracker",
     "ChunkAssembler",
+    "FrameSync",
     "IncrementalRedundancy",
     "KeyedSequence",
     "LDPCCode",
