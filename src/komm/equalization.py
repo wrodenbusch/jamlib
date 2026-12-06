@@ -54,7 +54,9 @@ def estimate_taps_around_peak(received, reference, num_taps, precursor, peak=Non
     len(reference)), puts the window in the wrong place with no warning; when two paths are nearly equal the
     choice between them can change from one reception to the next, which moves `start` (and the taps with it) by
     their separation. Cost: one direct correlation, len(received)*len(reference) multiplications, unless `peak`
-    is given, plus estimate_taps."""
+    is given, plus estimate_taps. Related: window_taps chooses a window after a wide estimate has been made (this
+    places it before the fit, so the fit itself has fewer unknowns); estimate_taps_sparse fits isolated paths
+    instead of a contiguous window."""
     received = np.asarray(received, np.complex128)
     reference = np.asarray(reference, np.complex128)
     if peak is None:
@@ -83,7 +85,8 @@ def estimate_taps_sparse(received, reference, num_taps, max_paths=8, floor=0.3):
     max_paths). A path weaker than floor * the strongest, and every path beyond max_paths, is left out and counted as
     noise, so on a channel with many comparable taps it is worse than estimate_taps. An all-zero input gives zero taps
     and noise_power 0. Cost: one fit of at most max_paths gains per chosen lag, 1 to 1.5 times estimate_taps for
-    192 samples, 56 taps and 3 to 5 paths."""
+    192 samples, 56 taps and 3 to 5 paths. Related: estimate_taps_around_peak and window_taps keep a contiguous run
+    of taps, which suits a dense cluster of paths; this keeps isolated ones."""
     reference = np.asarray(reference, np.complex128)
     received = np.asarray(received, np.complex128)
     n = np.arange(num_taps - 1, len(reference))
@@ -158,7 +161,8 @@ def window_taps(h, width, circular=True):
     width/len(h) of the noise, whatever the timing was. Cost: one cumulative sum. Limits: paths further apart than
     width are cut off; the window is placed by energy, so once the noise collected in width taps is comparable to the
     channel's energy (or a strong interferer shapes the estimate) the position is unreliable; all noise inside the
-    window stays, so a channel of a few isolated paths keeps more noise than with prune_taps."""
+    window stays, so a channel of a few isolated paths keeps more noise than with prune_taps or
+    estimate_taps_sparse. Related: estimate_taps_around_peak places the window before the fit instead."""
     h = np.asarray(h, np.complex128)
     n = len(h)
     if width >= n:

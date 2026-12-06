@@ -14,10 +14,10 @@ jamming or deception are never merged.
 | Origin | Blocks | Notes |
 |---|---|---|
 | Toolkit (referee) | 96 | plus the implementation of `CyclicRedundancyCheck`, a stub upstream |
-| Claude-side entrant only | 15 | Stage 4 (Fable 5.2): `cross_copy_prior`, `soft_bpsk`, `cancel_echoes`, `find_gap`, `gap_depth` (2 techniques). `shake_*` series (Haiku 5.5): `fractional_delay`, `timing_search`, `detect_cfo`, `PilotCarrierTracker`, `estimate_taps_masked`, `radar.remove_periodic`, `detect_repeats`, `BurstAccess`, `CarrierOffsetPool`, `pilot_phase_line` (9 techniques) |
-| GPT-side entrant only | 5 | Stage 4 (Astra): `noise_shaping_filter`, `shaped_quantize` (1 technique), and the credit for fresh-parity tails. `shake_*` series (Luna): `cfo_resolve`, `radar.mirror_ratio`, `radar.doppler_scan` (3 techniques) |
-| Both entrants | 5 | Stage 4: `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler` (2 techniques). `shake_*` series: `PulseTracker` (both independently in round 1; `min_width` from the Claude side in round 2), `FrameSync` (Claude side, shake_jammer_tactical round 2; multi-frame timing with forgetting and a contrast figure from the GPT side, shake_shortwave_hf round 2, first merged as `RepeatDetector` and folded in) |
-| Total | 121 | 106 at version 0.37.0+iq.1, 121 at 0.37.0+iq.2: 15 from the fourteen `shake_*` series (16 merges, one folded into another) |
+| Claude-side entrant only | 17 | Stage 4 (Fable 5.2): `cross_copy_prior`, `soft_bpsk`, `cancel_echoes`, `find_gap`, `gap_depth` (2 techniques). `shake_*` series (Haiku 5.5): `fractional_delay`, `timing_search`, `detect_cfo`, `PilotCarrierTracker`, `estimate_taps_masked`, `radar.remove_periodic`, `detect_repeats`, `BurstAccess`, `CarrierOffsetPool`, `pilot_phase_line` (9 techniques). `cheap3_*` series (Haiku 5.5): `estimate_taps_sparse`, `radar.StreamedRangeDoppler` (2 techniques) |
+| GPT-side entrant only | 8 | Stage 4 (Astra): `noise_shaping_filter`, `shaped_quantize` (1 technique), and the credit for fresh-parity tails. `shake_*` series (Luna): `cfo_resolve`, `radar.mirror_ratio`, `radar.doppler_scan` (3 techniques). `cheap3_*` series (Luna): `CarrierSearchPool`, `cfo_search_bursts` (one technique captured twice, now one implementation), `window_taps` (2 techniques, 3 blocks) |
+| Both entrants | 6 | Stage 4: `SuccessiveRefinementQuantizer`, `chunks_encode`, `ChunkAssembler` (2 techniques). `shake_*` series: `PulseTracker` (both independently in round 1; `min_width` from the Claude side in round 2), `FrameSync` (Claude side, shake_jammer_tactical round 2; multi-frame timing with forgetting and a contrast figure from the GPT side, shake_shortwave_hf round 2, first merged as `RepeatDetector` and folded in). `cheap3_*` series: `estimate_taps_around_peak` (both, cheap3_factory_floor round 1) |
+| Total | 121 | 106 at version 0.37.0+iq.1, 121 at 0.37.0+iq.2: 15 from the fourteen `shake_*` series (16 merges, one folded into another); 127 at 0.37.0+iq.3: 6 from the fourteen `cheap3_*` series |
 
 The reviewer that made these decisions is a Claude model, the same family as one entrant. Decisions are therefore
 backed by tests in `tests/iq_extension/` and by the measurements cited below.
@@ -90,6 +90,24 @@ backed by tests in `tests/iq_extension/` and by the measurements cited below.
 | shake_sensor_near_far round 2 | B | Claude (Haiku 5.5) |
 | shake_shortwave_hf round 2 | A | GPT (Luna) |
 | shake_wifi_coexist round 2 | A | Claude (Haiku 5.5) |
+
+### `cheap3_*` series (14 scenarios, 3 rounds, Haiku 5.5 against Luna, 2026-12-05/06)
+
+Six additions passed the gate (four of them only after a broken test gate was repaired and the discarded diffs were
+re-applied; later re-captures of an already kept technique were dropped as duplicates). The full decision logs
+(161 rejected, 51 held) are on the per-series branches `cheap3/<scenario>`; only the merged techniques are listed here.
+
+| Technique | Origin | Evidence | Block |
+|---|---|---|---|
+| Carrier grid search pooled over many bursts (magnitudes added, phases not) | GPT-side (Luna), cheap3_board_bringup round 2; again GPT-side, cheap3_mixed round 2 (with a start-position search and per-burst normalisation) | Reviewer's synthetic tests: at -18 dB SNR 56% of single bursts pick a wrong cell while a pool of 32 always found the peak (4.8e-4 cycles/sample rms); 8 bursts at -12 dB with 65 positions: 0 of 40 misses against 19 of 40 from one burst | `komm.CarrierSearchPool` (streaming; options `max_lag`, `normalize`, `common_lag`) and `komm.synchronization.cfo_search_bursts` (a list of bursts through the same pool). Captured as two separate implementations, consolidated into one on `iq-extension` |
+| Channel taps fitted in a window placed around the strongest path | Both, cheap3_factory_floor round 1 | Reviewer's synthetic test, 1500 random 6-path channels per point: relative tap error 0.148 against 0.208 for a window at the first path | `komm.equalization.estimate_taps_around_peak` |
+| Contiguous tap window: keep the consecutive taps holding the most energy, circularly | GPT-side (Luna), cheap3_jammer_tactical round 2 | Reviewer's synthetic test, 33-tap channel on 128 carriers with timing 0 to 32 samples late, 400 trials per point | `komm.equalization.window_taps` |
+| Sparse path-selected channel estimate (choose a few lags, fit only those) | Claude-side (Haiku), cheap3_mixed round 1 | Reviewer's synthetic test: 192-sample reference, 100 lags, 3 paths: median tap error 0.02 against 0.43 for `estimate_taps` + `prune_taps`; the entry as written was worse than the library and the block is the reviewer's iterated version | `komm.equalization.estimate_taps_sparse` |
+| Streamed range-Doppler sensing with the emitted communication waveform | Claude-side (Haiku), cheap3_radar_comm round 1 | Synthetic scene with leakage 0.8, an echo of 0.06 and another emitter: map peak at the true delay and Doppler; in the series the entry reported 113 to 116 of 120 targets | `komm.radar.StreamedRangeDoppler` |
+
+The three channel-estimation additions were reviewed for overlap and kept as three: `estimate_taps_around_peak`
+places a contiguous window before the fit, `window_taps` selects one after a wide estimate, and
+`estimate_taps_sparse` fits isolated paths; none contains another, and their docstrings now point at each other.
 
 ## Fixes to komm itself
 
