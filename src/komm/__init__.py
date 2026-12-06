@@ -142,7 +142,7 @@ from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode
 from .equalization import ChannelTracker
 from .interference import BurstAccess, ListenBeforeTalk, PulseTracker
 from .pipe import SuccessiveRefinementQuantizer
-from .synchronization import CarrierOffsetPool, FrameSync, KeyedSequence, PilotCarrierTracker
+from .synchronization import CarrierOffsetPool, CarrierSearchPool, FrameSync, KeyedSequence, PilotCarrierTracker
 
 # Util
 from ._util import global_rng
@@ -170,6 +170,7 @@ __all__ = [
     # IQ extension: classes
     "BurstAccess",
     "CarrierOffsetPool",
+    "CarrierSearchPool",
     "ChannelTracker",
     "ChunkAssembler",
     "FrameSync",

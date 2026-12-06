@@ -642,3 +642,71 @@ def test_pilot_phase_line_averages_noise_over_all_pilots():
     assert np.median(ph_err) < 0.25
     assert np.mean(err_line) < np.mean(err_none) + 0.02            # close to knowing the phase exactly
     assert np.mean(err_line) < 0.75 * np.mean(err_interp)
+
+
+def _known_bursts(rng, ref, f, amps, noise=1.0):
+    n = np.arange(len(ref))
+    return [a * np.exp(1j * rng.uniform(0, 2 * np.pi)) * ref * np.exp(2j * np.pi * f * n)
+            + np.sqrt(noise / 2) * (rng.standard_normal(len(ref)) + 1j * rng.standard_normal(len(ref))) for a in amps]
+
+
+def test_carrier_search_pool_locks_where_single_bursts_do_not():
+    # (pooled carrier-grid score across frames, cheap3_board_bringup round 2)
+    rng = np.random.default_rng(11)
+    ref = synchronization.KeyedSequence(128, 5).sequence
+    fmax, steps, amp = 0.05, 257, 10 ** (-18 / 20)
+    pooled, median, wrong, contrast = [], [], [], []
+    for _ in range(30):
+        f = rng.uniform(-0.04, 0.04)
+        pool = synchronization.CarrierSearchPool(ref, fmax, steps)
+        bursts = _known_bursts(rng, ref, f, [amp] * 32)
+        for x in bursts:
+            est = pool.add(x)
+        assert pool.count == 32 and est == pool.estimate
+        each = np.array([synchronization.cfo_search(x, ref, fmax, steps)[0] for x in bursts])
+        pooled.append(est - f)
+        median.append(np.median(each) - f)
+        wrong.append(np.mean(np.abs(each - f) > 1 / len(ref)))
+        contrast.append(pool.contrast())
+    rms = lambda e: float(np.sqrt(np.mean(np.square(e))))
+    assert np.mean(wrong) > 0.4                       # most single bursts pick a noise cell
+    assert np.max(np.abs(pooled)) < 0.5 / len(ref)    # the pooled total never does
+    assert rms(pooled) < 1e-3 and rms(pooled) < rms(median) / 5
+    noise_only = []
+    for _ in range(30):
+        pool = synchronization.CarrierSearchPool(ref, fmax, steps)
+        for x in _known_bursts(rng, ref, 0.0, [0.0] * 32):
+            pool.add(x)
+        noise_only.append(pool.contrast())
+    assert np.median(contrast) > 3 * np.median(noise_only) and np.min(contrast) > np.median(noise_only)
+
+
+def test_carrier_search_pool_single_burst_references_and_forgetting():
+    rng = np.random.default_rng(12)
+    ref = synchronization.KeyedSequence(128, 5).sequence
+    other = synchronization.KeyedSequence(128, 6).sequence
+    pool = synchronization.CarrierSearchPool(ref, 0.01, 65)
+    assert pool.estimate == 0.0 and pool.count == 0 and pool.contrast() == 0.0
+    x = _known_bursts(rng, ref, 3.3e-3, [1.0])[0]
+    step = pool.freqs[1] - pool.freqs[0]
+    assert abs(pool.add(x) - synchronization.cfo_search(x, ref, 0.01, 65)[0]) < step / 2
+    assert abs(pool.estimate - 3.3e-3) < 2e-4
+    # bursts carrying different known sequences pool into one estimate
+    mixed = synchronization.CarrierSearchPool(ref, 0.01, 65)
+    for i in range(16):
+        r = other if i % 2 else ref
+        mixed.add(_known_bursts(rng, r, -4.1e-3, [0.3])[0], None if r is ref else r)
+    assert abs(mixed.estimate + 4.1e-3) < 4e-4
+    try:
+        mixed.add(x[:100])
+        assert False
+    except ValueError:
+        pass
+    # the offset steps: a forgetting pool follows, an unbounded one keeps the old peak
+    keep = synchronization.CarrierSearchPool(ref, 0.01, 65)
+    forget = synchronization.CarrierSearchPool(ref, 0.01, 65, forget=0.8)
+    for x in _known_bursts(rng, ref, -6e-3, [1.0] * 100) + _known_bursts(rng, ref, 6e-3, [1.0] * 30):
+        keep.add(x)
+        forget.add(x)
+    assert abs(forget.estimate - 6e-3) < 2e-4 and abs(keep.estimate + 6e-3) < 2e-4
+    assert komm.CarrierSearchPool is synchronization.CarrierSearchPool
