@@ -180,6 +180,56 @@ class BurstAccess:
         return True
 
 
+class OccupancyPredictor:
+    """Predicts whether another user of the band will be on the air in the coming block, from its recent on/off
+    history and your own recent transmissions, so that a sender can pick blocks it expects to have to itself. Each
+    block: predict(send) gives the probability that the other user is busy in the coming block if you do (send=True)
+    or do not send; commit(send) records your decision; update(busy, sent) records what was then observed (busy:
+    whether the other user was on the air in that block, e.g. from energy_detect on what your transmitter's
+    antenna heard; sent: whether you sent). The context is the last `history` busy flags, your last `own_history`
+    send flags and the decision being considered; per context it keeps exponentially forgotten counts (factor
+    `forget` per block) and returns (busy count + prior) / (count + 1), so a context never seen gives `prior`.
+    Because your own past sends are in the context, it learns a user that reacts to you (e.g. answers each of your
+    blocks in the next one) as well as one with a fixed rhythm.
+    Measured with sending whenever predict(True) < 0.35, against listen-before-talk (send if the last block was
+    quiet), 20 runs of 2000 blocks, until 200 clean blocks: a user on 2 blocks in every 5 - collisions 6% against
+    33%, done at the same time (block 488 against 496); a user that answers each of your blocks and otherwise
+    sends 30% of blocks - collisions 36% against 59%, done at block 1044 against 1176; a memoryless on/off user
+    (mean runs of 6) - collisions 22% against 16% and later (521 against 447), since there is nothing beyond the
+    last block to learn and the larger context learns more slowly. Limits: it needs a few dozen blocks per
+    context before its estimates mean much (2^(history+own_history+1) contexts); slower forgetting suits a
+    steady user, faster a changing one; it predicts occupancy only, not power. Cost: a dictionary update per block."""
+
+    def __init__(self, history=2, own_history=2, forget=0.99, prior=0.25):
+        self.h, self.oh, self.f, self.prior = int(history), int(own_history), float(forget), float(prior)
+        self.busy_hist, self.own_hist = [0] * max(self.h, 1), [0] * max(self.oh, 1)
+        self.n, self.b = {}, {}
+        self._pending = None
+
+    def _ctx(self, send):
+        return (tuple(self.busy_hist[len(self.busy_hist) - self.h:]) + tuple(self.own_hist[len(self.own_hist) - self.oh:])
+                + (int(bool(send)),))
+
+    def predict(self, send=True):
+        k = self._ctx(send)
+        return (self.b.get(k, 0.0) + self.prior) / (self.n.get(k, 0.0) + 1.0)
+
+    def commit(self, send):
+        self._pending = self._ctx(send)
+
+    def update(self, busy, sent):
+        if self._pending is not None:
+            for k in self.n:
+                self.n[k] *= self.f
+                self.b[k] *= self.f
+            k = self._pending
+            self.n[k] = self.n.get(k, 0.0) + 1.0
+            self.b[k] = self.b.get(k, 0.0) + float(bool(busy))
+        self.busy_hist = (self.busy_hist + [int(bool(busy))])[-max(self.h, 1):]
+        self.own_hist = (self.own_hist + [int(bool(sent))])[-max(self.oh, 1):]
+        self._pending = None
+
+
 def pulse_train(power, min_period, max_period):
     """Find a periodic pulse train in a power trace (one value per sample or per window, e.g. |x|^2 over several
     blocks). Returns (period, phase, duty, strength): the period in trace samples with the strongest

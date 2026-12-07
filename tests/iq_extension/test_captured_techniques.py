@@ -768,3 +768,32 @@ def test_stream_decoder_decodes_incrementally_with_fewer_iterations():
             break
     assert ok and np.array_equal(dec, bits)
     assert total <= 14 * (b + 1)
+
+
+def test_occupancy_predictor_learns_rhythm_and_reaction():
+    import komm
+    # a user on 2 blocks of every 5
+    P = komm.OccupancyPredictor(history=4, own_history=1)
+    col = sent = 0
+    for t in range(2000):
+        send = P.predict(True) < 0.35
+        busy = (t % 5) < 2
+        if send and t > 500:
+            sent += 1
+            col += busy
+        P.commit(send)
+        P.update(busy, send)
+    assert sent > 300 and col / sent < 0.05
+    # a user that answers each of your blocks: the predictor must expect it after you send
+    Q = komm.OccupancyPredictor()
+    prev = False
+    for t in range(601):                    # ends right after a block in which you sent (t = 600)
+        send = t % 3 == 0
+        busy = prev
+        Q.commit(send)
+        Q.update(busy, send)
+        prev = send
+    assert Q.predict(False) > 0.8           # it answers your last block
+    Q.commit(False); Q.update(True, False)
+    assert Q.predict(False) < 0.2           # and is quiet the block after
+    assert 0 < komm.OccupancyPredictor().predict(True) == 0.25

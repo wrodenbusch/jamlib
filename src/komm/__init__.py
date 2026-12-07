@@ -140,7 +140,7 @@ from ._sources.MarkovChain import MarkovChain
 from . import coding, equalization, impairments, interference, measurement, pipe, radar, synchronization, waveforms
 from .coding import ChunkAssembler, IncrementalRedundancy, LDPCCode, StreamDecoder
 from .equalization import ChannelTracker
-from .interference import BurstAccess, ListenBeforeTalk, PulseTracker
+from .interference import BurstAccess, ListenBeforeTalk, OccupancyPredictor, PulseTracker
 from .pipe import SuccessiveRefinementQuantizer
 from .synchronization import CarrierOffsetPool, CarrierSearchPool, FrameSync, KeyedSequence, PilotCarrierTracker
 
@@ -178,6 +178,7 @@ __all__ = [
     "KeyedSequence",
     "LDPCCode",
     "ListenBeforeTalk",
+    "OccupancyPredictor",
     "PilotCarrierTracker",
     "PulseTracker",
     "StreamDecoder",
