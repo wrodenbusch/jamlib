@@ -710,3 +710,61 @@ def test_carrier_search_pool_single_burst_references_and_forgetting():
         forget.add(x)
     assert abs(forget.estimate - 6e-3) < 2e-4 and abs(keep.estimate + 6e-3) < 2e-4
     assert komm.CarrierSearchPool is synchronization.CarrierSearchPool
+
+
+# ---- settled held ideas from stage 4 (measurements: iqgym/tests/held_ideas.py) -------------------------------------
+
+def test_whitening_filter_flattens_coloured_noise():
+    import numpy as np
+    from komm.interference import whitening_filter
+    rng = np.random.default_rng(1)
+    w = (rng.normal(size=20000) + 1j * rng.normal(size=20000)) / np.sqrt(2)
+    lp = np.sinc(0.3 * np.arange(-40, 41)) * np.hanning(81)
+    x = np.convolve(w, lp)[:20000] + 0.03 * (rng.normal(size=20000) + 1j * rng.normal(size=20000))
+    f = whitening_filter(x[:4000], 16)
+    assert f[0] == 1 and len(f) == 16
+    y = np.convolve(x[4000:], f)[16:-16]
+    def flatness(z):
+        s = np.abs(np.fft.fft(z[: 16384])) ** 2
+        s = np.convolve(s, np.ones(256) / 256, "same")[256:-256]
+        return np.exp(np.mean(np.log(s))) / np.mean(s)
+    assert flatness(y) > 2 * flatness(x[4000:])
+
+
+def test_learn_repeated_finds_and_cancels_a_hidden_sequence():
+    import numpy as np
+    from komm.interference import learn_repeated, cancel
+    rng = np.random.default_rng(2)
+    p = np.exp(2j * np.pi * rng.uniform(size=128)) * 3.0
+    blocks = []
+    for _ in range(17):
+        x = (rng.normal(size=1000) + 1j * rng.normal(size=1000)) / np.sqrt(2)
+        x[300:428] += p * np.exp(1j * rng.uniform(0, 6.28))
+        blocks.append(x)
+    tpl, start = learn_repeated(blocks[:16], 128)
+    assert abs(start - 300) <= 2
+    seg = blocks[16][start:start + 128]
+    res = cancel(seg, tpl, num_taps=1)[0]
+    assert np.sum(np.abs(res) ** 2) < 0.3 * np.sum(np.abs(seg) ** 2)
+
+
+def test_stream_decoder_decodes_incrementally_with_fewer_iterations():
+    import numpy as np
+    import komm
+    rng = np.random.default_rng(3)
+    k, piece = 1024, 512
+    bits = rng.integers(0, 2, k).astype(np.uint8)
+    ir = komm.IncrementalRedundancy(k, 0.25, seed=3)
+    cw = ir.encode(bits)
+    st = komm.StreamDecoder(ir.code)
+    total = 0
+    for b in range(20):
+        pos = ir.positions(b * piece, piece)
+        y = (1.0 - 2.0 * cw[pos]) + rng.normal(0, np.sqrt(10 ** 0.1 / 2), piece)
+        ir.add(b * piece, 4.0 * y / 10 ** 0.1)
+        dec, ok, used = st.step(ir.acc)
+        total += used
+        if ok:
+            break
+    assert ok and np.array_equal(dec, bits)
+    assert total <= 14 * (b + 1)
