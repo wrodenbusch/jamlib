@@ -712,7 +712,7 @@ def test_carrier_search_pool_single_burst_references_and_forgetting():
     assert komm.CarrierSearchPool is synchronization.CarrierSearchPool
 
 
-# ---- settled held ideas from stage 4 (measurements: iqgym/tests/held_ideas.py) -------------------------------------
+# ---- settled held ideas from stage 4 (measurements: jammergym/tests/held_ideas.py) -------------------------------------
 
 def test_whitening_filter_flattens_coloured_noise():
     import numpy as np
